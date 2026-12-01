@@ -11,7 +11,7 @@ import {
   type SourceReference,
 } from "../shared/media";
 import { downloadAssets } from "./downloads";
-import { shareLaunch, variantFor } from "../shared/handoff";
+import { DESTINATIONS, destinationIcon, shareLaunch, variantFor } from "../shared/handoff";
 import { api, auth } from "./client";
 
 type Item = SourceReference & {
@@ -124,6 +124,12 @@ let prepare: Item | null = null;
 let taskSourcePost: Post | null = null;
 let toastTimer: ReturnType<typeof setTimeout>;
 let coachVisible = false;
+let guidePage = 0;
+let coachPending = false;
+let queueSelected = new Set<string>();
+let bulkPrepareRemaining: Post[] = [];
+let bulkPrepareDone = 0;
+let bulkPrepareTotal = 0;
 let batchPost: Post | null = null;
 let batchDirty = false;
 let batchSourceId = "";
@@ -144,8 +150,8 @@ function visibleGroups() {
 function groupKey(group: Post[]) {
   return organizationId + ":" + campaignKey(group);
 }
-function campaignCard(group: Post[]) {
-  if (group.length === 1) return postCard(group[0]);
+function campaignCard(group: Post[], selectable = false) {
+  if (group.length === 1) return postCard(group[0], selectable);
   const key = groupKey(group);
   const chosen =
     group.find((p) => p.id === selectedCampaignVersion.get(key)) || group[0];
@@ -175,7 +181,7 @@ function campaignCard(group: Post[]) {
    })
    .join("")}</div>
  <div class="campaign-copy" aria-live="polite"><div class="campaign-copy-head"><strong>${escape(channel?.name || channel?.service || "Buffer version")}</strong><span>${index + 1} / ${group.length}</span></div><p class="post-text">${escape(chosen.text || "Media-only post")}</p>${mediaPreview(chosen)}</div>
- <div class="campaign-actions"><span class="hint">Select a platform to inspect its exact caption and attached media. Equal publish minutes are a strong grouping signal, not an API-confirmed campaign ID.</span><div class="actions">${button("Download campaign media", "download-campaign", `data-id="${escape(key)}"`, "subtle")}${button("← Previous", "campaign-prev", `data-id="${escape(key)}"`, "subtle")}${button("Next version →", "campaign-next", `data-id="${escape(key)}"`, "subtle")}${button("✕ Prepare this version", "batch-post", `data-id="${escape(chosen.id)}"`, "primary")}</div></div>
+ <div class="campaign-actions"><span class="hint">Select a platform to inspect its exact caption and attached media. Equal publish minutes are a strong grouping signal, not an API-confirmed campaign ID.</span><div class="actions">${selectable ? `<label class="check queue-select"><input type="checkbox" data-queue-select-group="${escape(key)}" ${group.every((p) => queueSelected.has(p.id)) ? "checked" : ""} aria-label="Select all ${group.length} versions for bulk actions">Select all ${group.length}</label>` : ""}${button("Download campaign media", "download-campaign", `data-id="${escape(key)}"`, "subtle")}${button("← Previous", "campaign-prev", `data-id="${escape(key)}"`, "subtle")}${button("Next version →", "campaign-next", `data-id="${escape(key)}"`, "subtle")}${button("Prepare this version", "batch-post", `data-id="${escape(chosen.id)}"`, "primary")}</div></div>
  </article>`;
 }
 function nextCampaignPost() {
@@ -198,12 +204,42 @@ function startBatch(post: Post) {
   coachVisible = false;
   render();
 }
+function selectedQueuePosts() {
+  return queue.filter((p) => queueSelected.has(p.id));
+}
+function draftTitleFor(post: Post) {
+  const first = (post.text || "").split("\n").find((line) => line.trim());
+  return (first || "Buffer post").slice(0, 110) || "Buffer post";
+}
+function advanceBulkPrepare() {
+  const next = bulkPrepareRemaining.shift();
+  if (next) {
+    startBatch(next);
+    return;
+  }
+  const total = bulkPrepareTotal;
+  const done = bulkPrepareDone;
+  bulkPrepareTotal = 0;
+  bulkPrepareDone = 0;
+  bulkPrepareRemaining = [];
+  toast(
+    done === total
+      ? `Bulk prepare finished: all ${total} prepared.`
+      : `Bulk prepare finished: ${done} of ${total} prepared. The rest were closed without saving.`,
+  );
+  render();
+}
+function finishBatchDialog() {
+  batchPost = null;
+  batchDirty = false;
+  if (bulkPrepareTotal > 0) advanceBulkPrepare();
+}
 function batchPanel() {
   if (!batchPost) return "";
   const dest = active(ws.destinations).filter(
     (d) => d.active !== false && url(d.url),
   );
-  return `<dialog id="batch-dialog" aria-labelledby="batch-title"><div class="section-row"><div><span class="section-label">✕ SPECTRAL WORKFLOW</span><h2 id="batch-title">One post. Many destinations.</h2></div>${button("Close", "batch-close", 'aria-label="Close batch workflow"', "subtle")}</div><p class="hint">The selected platform version supplies this caption and media. Edit each destination version. No automatic publishing. Download the media, then attach it yourself at the destination.</p>${message ? `<div class="notice" role="alert">${escape(message)}</div>` : ""}<div class="batch-source"><small>BUFFER SOURCE · ${escape(batchPost.status)}</small><p>${escape((batchPost.text || "").slice(0, 450))}</p>${mediaPreview(batchPost)}</div>${dest.length ? dest.map((d) => `<div class="batch-destination"><label class="check"><input type="checkbox" data-batch-select="${escape(d.id)}" ${batchSelected.includes(d.id) ? "checked" : ""}><strong>${escape(d.name)}</strong>${badge(d.platform || "Custom")}</label><textarea data-batch-copy="${escape(d.id)}" aria-label="Adapted copy for ${escape(d.name)}" rows="4" maxlength="10000">${escape(batchText[d.id] || "")}</textarea><small>${escape(d.instructions || "Check this destination's current posting rules.")}</small><div class="actions">${button("Copy caption", "batch-copy", `data-id="${escape(d.id)}"`, "subtle")}${button(shareLaunch(d, batchText[d.id] || "").prefilled ? "Open prefilled composer ↗" : "Open posting page ↗", "batch-open", `data-id="${escape(d.id)}"`, "subtle")}${button("Share caption ↗", "batch-share", `data-id="${escape(d.id)}"`, "text-button")}</div></div>`).join("") : `<div class="empty"><h3>No destinations yet</h3><p>Add your Reddit community, personal profile, or custom posting URL in Settings.</p>${button("Add destination", "batch-settings", "", "primary")}</div>`}<div class="actions">${button("Open selected pages ↗", "batch-open-all", !dest.length ? "disabled" : "", "subtle")}${button("Save selected manual tasks", "batch-save", !dest.length || busy ? "disabled" : "", "primary")}</div><p class="hint">Supported compose intents pass text to the platform. Other sites may need manual paste. System Share can hand content to an installed app when supported. Review before publishing.</p></dialog>`;
+  return `<dialog id="batch-dialog" aria-labelledby="batch-title"><div class="section-row"><div><span class="section-label">✕ SPECTRAL WORKFLOW</span><h2 id="batch-title">One post. Many destinations.</h2></div>${button("Close", "batch-close", 'aria-label="Close batch workflow"', "subtle")}</div><p class="hint">The selected platform version supplies this caption and media. Edit each destination version. No automatic publishing. Download the media, then attach it yourself at the destination.</p>${bulkPrepareTotal ? `<p class="hint" role="status">Bulk prepare: post ${bulkPrepareDone + 1} of ${bulkPrepareTotal}.</p>` : ""}${message ? `<div class="notice" role="alert">${escape(message)}</div>` : ""}<div class="batch-source"><small>BUFFER SOURCE · ${escape(batchPost.status)}</small><p>${escape((batchPost.text || "").slice(0, 450))}</p>${mediaPreview(batchPost)}</div>${dest.length ? dest.map((d) => `<div class="batch-destination"><label class="check"><input type="checkbox" data-batch-select="${escape(d.id)}" ${batchSelected.includes(d.id) ? "checked" : ""}><span class="dest-icon" aria-hidden="true">${destinationIcon(d.platform || "Custom")}</span><strong>${escape(d.name)}</strong>${badge(d.platform || "Custom")}</label><textarea data-batch-copy="${escape(d.id)}" aria-label="Adapted copy for ${escape(d.name)}" rows="4" maxlength="10000">${escape(batchText[d.id] || "")}</textarea><small>${escape(d.instructions || "Check this destination's current posting rules.")}</small><div class="actions">${button("Copy caption", "batch-copy", `data-id="${escape(d.id)}"`, "subtle")}${button(shareLaunch(d, batchText[d.id] || "").prefilled ? "Open prefilled composer ↗" : "Open posting page ↗", "batch-open", `data-id="${escape(d.id)}"`, "subtle")}${button("Share caption ↗", "batch-share", `data-id="${escape(d.id)}"`, "text-button")}</div></div>`).join("") : `<div class="empty"><h3>No destinations yet</h3><p>Add your Reddit community, personal profile, or custom posting URL in Settings.</p>${button("Add destination", "batch-settings", "", "primary")}</div>`}<div class="actions">${button("Open selected pages ↗", "batch-open-all", !dest.length ? "disabled" : "", "subtle")}${button("Save selected manual tasks", "batch-save", !dest.length || busy ? "disabled" : "", "primary")}</div><p class="hint">Supported compose intents pass text to the platform. Other sites may need manual paste. System Share can hand content to an installed app when supported. Review before publishing.</p></dialog>`;
 }
 const guide: Record<
   View,
@@ -266,17 +302,72 @@ const guide: Record<
 function coachKey() {
   return "ghostpost-tour-v1:" + (user?.userId || "guest") + ":" + view;
 }
+const guidePageForView = (v: View) =>
+  ({ today: 1, queue: 2, composer: 3, settings: 4, history: 5 })[v];
+const guidePages: {
+  title: string;
+  detail: string;
+  steps: string[];
+  tip: string;
+}[] = [
+  {
+    title: "Welcome to GhostPost",
+    detail: "Buffer in, you publish by hand.",
+    steps: [
+      "Connect Buffer and refresh your channels.",
+      "Prepare a post for your manual destinations.",
+      "Mark it done once you've published it yourself.",
+    ],
+    tip: "Nothing here publishes for you — that's the point.",
+  },
+  guide.today,
+  {
+    ...guide.queue,
+    detail:
+      guide.queue.detail + " The timeline sidebar shows the latest 12 posts.",
+  },
+  guide.composer,
+  { ...guide.settings, title: "Destinations & cross-posting" },
+  guide.history,
+  {
+    title: "Shortcuts & power moves",
+    detail: "Small moves that save the most clicks.",
+    steps: [
+      "Ctrl/⌘+S saves a draft from the composer.",
+      "Copy-all grabs every selected caption at once.",
+      "Open selected pages opens one tab per destination — allow pop-ups for this site to open them all.",
+    ],
+    tip: "One click opens one tab — allow pop-ups for this site to open them all.",
+  },
+];
 function showCoach(force = false) {
+  guidePage = guidePageForView(view);
   try {
     coachVisible = force || localStorage.getItem(coachKey()) !== "seen";
   } catch {
     coachVisible = force;
   }
 }
+function dismissCoach() {
+  try {
+    localStorage.setItem(coachKey(), "seen");
+  } catch {
+    /* Optional guide preference. */
+  }
+  coachVisible = false;
+}
+function maybeOpenPendingGuide() {
+  if (!coachPending) return;
+  coachPending = false;
+  showCoach(true);
+}
 function coachPanel() {
-  if (!coachVisible || prepare) return "";
-  const g = guide[view];
-  return `<section class="coach-card" role="dialog" aria-modal="false" aria-label="Page guide"><span class="coach-ghost" aria-hidden="true">${ghost}</span><div class="coach-top"><span class="section-label">✦ FIRST LOOK · GHOSTPOST GUIDE</span>${button("✕", "coach-dismiss", 'aria-label="Dismiss guide"', "text-button")}</div><h2>${escape(g.title)}</h2><p>${escape(g.detail)}</p><ol>${g.steps.map((x) => `<li>${escape(x)}</li>`).join("")}</ol><p class="coach-tip"><strong>Ghost tip:</strong> ${escape(g.tip)}</p><div class="actions">${button("Got it ✓", "coach-dismiss", "", "primary")}</div></section>`;
+  if (!coachVisible || prepare || batchPost) return "";
+  const page = guidePages[guidePage] ?? guidePages[0];
+  const total = guidePages.length;
+  const pageNum = guidePage + 1;
+  const last = guidePage === total - 1;
+  return `<section class="coach-card" role="dialog" aria-modal="false" aria-label="Page guide, page ${pageNum} of ${total}" tabindex="0"><span class="coach-ghost" aria-hidden="true">${ghost}</span><div class="coach-top"><span class="section-label">✦ FIRST LOOK · GHOSTPOST GUIDE</span>${button(closeIcon, "coach-dismiss", 'aria-label="Dismiss guide"', "text-button")}</div><div aria-live="polite"><h2>${escape(page.title)}</h2><p>${escape(page.detail)}</p><ol>${page.steps.map((x) => `<li>${escape(x)}</li>`).join("")}</ol><p class="coach-tip"><strong>Ghost tip:</strong> ${escape(page.tip)}</p></div><div class="coach-footer">${button("← Back", "coach-back", guidePage === 0 ? "disabled" : "", "subtle")}<span class="coach-dots" role="group" aria-label="Guide pages">${guidePages.map((_, i) => `<button type="button" data-action="coach-page" data-id="${i}" aria-label="Go to guide page ${i + 1} of ${total}"${i === guidePage ? ' aria-current="true"' : ""} class="coach-dot${i === guidePage ? " active" : ""}"></button>`).join("")}</span><span class="coach-count">${pageNum} / ${total}</span>${button(last ? "Got it ✓" : "Next →", last ? "coach-dismiss" : "coach-next", "", "primary")}</div></section>`;
 }
 const escape = (value: unknown) =>
   String(value ?? "").replace(
@@ -329,13 +420,22 @@ const button = (label: string, action: string, extra = "", style = "") =>
 const badge = (label: string, style = "") =>
   `<span class="badge ${style}">${escape(label)}</span>`;
 const ghost = `<svg viewBox="0 0 64 72" aria-hidden="true"><path d="M9 59V29C9 0 55 0 55 29v35l-12-6-11 7-11-7-12 6Z" fill="#fff8fc" stroke="#ff55ab" stroke-width="3"/><ellipse cx="24" cy="32" rx="6.5" ry="9" fill="#23152d"/><ellipse cx="40" cy="32" rx="6.5" ry="9" fill="#23152d"/><path d="M21.5 29.5l5 5M26.5 29.5l-5 5" stroke="#fff" stroke-width="4.5" stroke-linecap="round" opacity="0.35"/><path d="M21.5 29.5l5 5M26.5 29.5l-5 5" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M37.5 29.5l5 5M42.5 29.5l-5 5" stroke="#fff" stroke-width="4.5" stroke-linecap="round" opacity="0.35"/><path d="M37.5 29.5l5 5M42.5 29.5l-5 5" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M27 46q5 4 10 0" fill="none" stroke="#ff55ab" stroke-width="2.5" stroke-linecap="round"/></svg>`;
+// Planet X mark, traced from the supplied logo file (white planet disc, hot
+// pink ring). Measured from the file: ring centre (418, 671), major axis
+// 262px at -25 degrees, minor axis 72px, ring colour #fc1692, disc radius
+// ~150px — scaled into a 64x38 viewBox. The ring is drawn over the disc
+// (the full lockup's behind/in-front split is not reproduced at this size).
+// The source file is a white-background JPEG, not a transparent PNG, so the
+// mark ships as this traced SVG instead of the raster file — and the
+// snapshot push route accepts UTF-8 files only, so no binary asset can ride
+// along. The "PLANET.X" lettering is HTML text, not part of the image.
+const planetXMark = `<svg viewBox="0 0 64 38" aria-hidden="true"><circle cx="33.7" cy="19" r="18.5" fill="#ffffff"/><ellipse cx="33.7" cy="19" rx="32.3" ry="8.9" fill="none" stroke="#fc1692" stroke-width="2.6" transform="rotate(-25 33.7 19)"/></svg>`;
 const dockIcons = {
-  home: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 4l8 7.5M6 10.5V20h12v-9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   next: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-  draft: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`,
   sync: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   guide: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><text x="12" y="16.5" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">?</text></svg>`,
 };
+const closeIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
 const dockButton = (
   icon: string,
   label: string,
@@ -404,10 +504,22 @@ const noData = (title: string, detail: string, action = "") =>
   `<div class="empty"><span class="empty-ghost" aria-hidden="true">${ghost}</span><h3>${title}</h3><p>${detail}</p>${action}</div>`;
 const readonlyNote = `<p class="hint">GhostPost reads your Buffer activity. Drafts and manual tasks are saved here. Publishing happens in Buffer or at your destination.</p>`;
 function navigation() {
-  return (["today", "queue", "composer", "history", "settings"] as View[])
+  const items: {
+    label: string;
+    href: string;
+    activeView: View;
+    action?: string;
+  }[] = [
+    { label: "New Post", href: "#composer", activeView: "composer", action: "new" },
+    { label: "Scheduled", href: "#queue", activeView: "queue" },
+    { label: "Drafts", href: "#composer", activeView: "composer" },
+    { label: "History", href: "#history", activeView: "history" },
+    { label: "Settings", href: "#settings", activeView: "settings" },
+  ];
+  return items
     .map(
-      (name) =>
-        `<a href="#${name}" ${view === name ? 'aria-current="page"' : ""}>${{ today: "Home", queue: "Scheduled", composer: "Drafts", history: "History", settings: "Settings" }[name]}</a>`,
+      (item) =>
+        `<a href="${item.href}"${item.action ? ` data-action="${item.action}"` : ""} ${view === item.activeView ? 'aria-current="page"' : ""}>${item.label}</a>`,
     )
     .join("");
 }
@@ -453,9 +565,9 @@ function filtered(posts: Post[]) {
         dateKey(post.sentAt || post.dueAt || post.createdAt) === selectedDay),
   );
 }
-function postCard(post: Post) {
+function postCard(post: Post, selectable = false) {
   const channel = channels.find((item) => item.id === post.channelId);
-  return `<article class="post-card"><div class="post-top"><div class="avatar">${escape(channel?.service?.slice(0, 2).toUpperCase() || "B")}</div><div><strong>${escape(channel?.name || post.channelId)}</strong><small>${escape(channel?.service || "Buffer")} · ${escape(date(post.sentAt || post.dueAt || post.createdAt))}</small></div>${badge(post.status, post.status === "error" ? "bad" : post.status === "sent" ? "good" : "")}</div><p class="post-text">${escape(post.text || "Media-only post")}</p>${mediaPreview(post)}<div class="actions">${button("✕ Adapt for destinations", "batch-post", `data-id="${escape(post.id)}"`, "primary")}${button("Single destination", "prepare-post", `data-id="${escape(post.id)}"`, "subtle")}${button("Copy text", "copy-post", `data-id="${escape(post.id)}"`, "text-button")}${link(post.externalLink, "View post")}</div></article>`;
+  return `<article class="post-card"><div class="post-top"><div class="avatar">${escape(channel?.service?.slice(0, 2).toUpperCase() || "B")}</div><div><strong>${escape(channel?.name || post.channelId)}</strong><small>${escape(channel?.service || "Buffer")} · ${escape(date(post.sentAt || post.dueAt || post.createdAt))}</small></div>${badge(post.status, post.status === "error" ? "bad" : post.status === "sent" ? "good" : "")}</div><p class="post-text">${escape(post.text || "Media-only post")}</p>${mediaPreview(post)}<div class="actions">${selectable ? `<label class="check queue-select"><input type="checkbox" data-queue-select="${escape(post.id)}" ${queueSelected.has(post.id) ? "checked" : ""} aria-label="Select this post for bulk actions">Select</label>` : ""}${button("Adapt for destinations", "batch-post", `data-id="${escape(post.id)}"`, "primary")}${button("Single destination", "prepare-post", `data-id="${escape(post.id)}"`, "subtle")}${button("Copy text", "copy-post", `data-id="${escape(post.id)}"`, "text-button")}${link(post.externalLink, "View post")}</div></article>`;
 }
 function taskCard(task: Item) {
   return `<article class="task-card"><div class="section-row"><strong>${escape(task.destinationName)}</strong>${badge(task.state === "complete" ? "User-reported complete" : "Manual · pending", task.state === "complete" ? "good" : "")}</div><p>${escape(task.text?.slice(0, 180))}</p><small>${task.completedAt ? escape(date(task.completedAt)) : "Open the destination, publish manually, then confirm completion."}</small><div class="actions">${button("Open task", "open-task", `data-id="${escape(task.id)}"`, "subtle")}${button("Archive", "archive", `data-kind="tasks" data-id="${escape(task.id)}"`, "text-button")}</div></article>`;
@@ -468,7 +580,7 @@ function todayView() {
   const drafts = active(ws.drafts).sort(
     (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0),
   );
-  return `<section class="hero panel"><div><span class="section-label">MISSION CONTROL · PLANET.X</span><h1>Your next post,<br><em>without the clutter.</em></h1><p>Connect Buffer, adapt your next post for manual destinations, and track the human last mile.</p><div class="actions">${button("✕ Next Buffer post", "next-buffer", !linked || !queue.length ? "disabled" : "", "primary")}${button("＋ Write a draft", "new", "", "subtle")}${linked ? button("View scheduled posts", "queue", "", "subtle") : button(configured ? "Connect Buffer" : "Set up Buffer", configured ? "connect" : "settings", "", "subtle")}</div></div><div class="hero-ghost" aria-hidden="true"><div class="hero-sign"><span class="hero-tip">Next post's already in Buffer — I'll lay out the manual versions.</span><span class="hero-tip">One post, every destination — adapt the caption for each room.</span><span class="hero-tip">You publish, I prepare. Mark it done when it's live.</span></div>${ghost}</div></section>
+  return `<section class="hero panel"><div><span class="section-label">MISSION CONTROL · PLANET.X</span><h1>Your next post,<br><em>without the clutter.</em></h1><p>Connect Buffer, adapt your next post for manual destinations, and track the human last mile.</p><div class="actions">${button("Next Buffer post", "next-buffer", !linked || !queue.length ? "disabled" : "", "primary")}${button("Write a draft", "new", "", "subtle")}${linked ? button("View scheduled posts", "queue", "", "subtle") : button(configured ? "Connect Buffer" : "Set up Buffer", configured ? "connect" : "settings", "", "subtle")}</div></div><div class="hero-ghost"><div class="hero-sign"><span class="hero-tip" aria-hidden="true">Next post's already in Buffer — I'll lay out the manual versions.</span><span class="hero-tip" aria-hidden="true">One post, every destination — adapt the caption for each room.</span><span class="hero-tip" aria-hidden="true">You publish, I prepare. Mark it done when it's live.</span><span class="hero-tip">More from planet X — apps, music, experiments. <a href="https://planet-x.co" target="_blank" rel="noopener noreferrer">planet-x.co ↗</a></span></div>${ghost}</div></section>
   <section class="connection-strip panel" aria-label="Buffer connection"><div><strong>${linked ? (reconnect ? "Buffer needs reconnecting" : "Buffer connected") : configured ? "Connect your Buffer account" : "Buffer setup needs finishing"}</strong><p>${linked ? (lastSync ? "Updated " + escape(date(lastSync)) : "Refresh to load your channels and posts.") : configured ? "Bring your channels, scheduled posts, and history into GhostPost." : "The new deployment needs its Buffer app credentials. You can still work on your drafts."}</p></div>${button(linked ? (reconnect ? "Reconnect" : "Refresh") : configured ? "Connect Buffer" : "View setup", linked ? (reconnect ? "connect" : "sync") : configured ? "connect" : "settings", busy ? "disabled" : "", "subtle")}</section>
   <div class="home-grid"><section><div class="section-row"><h2>Recent drafts</h2>${button("All drafts", "drafts", "", "text-button")}</div>${
     drafts
@@ -487,16 +599,20 @@ function todayView() {
     posts.length
       ? posts
           .sort((a, b) => (a.dueAt || "").localeCompare(b.dueAt || ""))
-          .map(postCard)
+          .map((p) => postCard(p))
           .join("")
       : `<div class="panel quiet">${linked ? "No posts loaded for today. Refresh Buffer to check for updates." : "Your Buffer posts will appear here after you connect."}</div>`
   }${pending.length ? `<div class="section-row"><h2>Post by hand</h2>${badge(pending.length + " pending")}</div>${pending.map(taskCard).join("")}` : ""}</section></div>
   <details class="help-panel panel"><summary>How GhostPost works</summary><p>Save a draft here, check your publishing activity in Buffer, or prepare a copy for another destination. Open that destination to publish, then return to record completion. Planning dates are reminders; they do not schedule a post.</p></details>`;
 }
+function selectionBar(selected: Post[]) {
+  return `<div class="selection-bar" role="status" aria-label="Bulk actions for selected posts"><strong>${selected.length} selected</strong><div class="actions">${button("Add to drafts", "bulk-drafts", "", "subtle")}${button("Prepare selected", "bulk-prepare", "", "subtle")}${button("Copy all captions", "bulk-copy", "", "subtle")}${button("Download media", "bulk-download", "", "subtle")}${button("Add manual tasks", "bulk-tasks", "", "primary")}${button("Clear selection", "bulk-clear", "", "text-button")}</div></div>`;
+}
 function queueView() {
   const posts = filtered(queue);
   const groups = campaignGroups(posts);
-  return `<div class="view-title"><div class="section-label">KNOW WHAT’S COMING</div><h1>Your queue<span class="pink">.</span></h1><p>Scheduled, in-flight, approval and draft records from Buffer. Posts sharing the exact publish minute across different channels appear together. Select a channel tab to switch versions.</p></div>${filters()}<div class="actions">${button(busy ? "Refreshing…" : "Refresh queue", "sync-queue", busy || !linked ? "disabled" : "", "subtle")}</div>${posts.length ? groups.map(campaignCard).join("") : noData("No queue records to show", queueLoaded ? "Nothing matches these filters in the loaded pages." : "Connect Buffer and refresh the queue to load available posts.")}${queueCursor ? button("Load more queue records", "more-queue", busy ? "disabled" : "", "subtle wide") : ""}`;
+  const selected = posts.filter((p) => queueSelected.has(p.id));
+  return `<div class="view-title"><div class="section-label">KNOW WHAT’S COMING</div><h1>Your queue<span class="pink">.</span></h1><p>Scheduled, in-flight, approval and draft records from Buffer. Posts sharing the exact publish minute across different channels appear together. Select a channel tab to switch versions.</p></div>${filters()}<div class="actions">${button(busy ? "Refreshing…" : "Refresh queue", "sync-queue", busy || !linked ? "disabled" : "", "subtle")}${posts.length ? button("Select all loaded", "bulk-select-all", "", "subtle") : ""}</div>${selected.length ? selectionBar(selected) : ""}${posts.length ? groups.map((g) => campaignCard(g, true)).join("") : noData("No queue records to show", queueLoaded ? "Nothing matches these filters in the loaded pages." : "Connect Buffer and refresh the queue to load available posts.")}${queueCursor ? button("Load more queue records", "more-queue", busy ? "disabled" : "", "subtle wide") : ""}`;
 }
 function field(
   label: string,
@@ -507,17 +623,7 @@ function field(
 ) {
   return `<label>${label}<input type="${type}" name="${name}" value="${escape(value)}" ${extra}></label>`;
 }
-const destinationPlatforms = [
-  "Reddit",
-  "Threads",
-  "Bluesky",
-  "X",
-  "TikTok",
-  "Instagram",
-  "Facebook",
-  "YouTube Shorts",
-  "Custom",
-];
+const destinationPlatforms = DESTINATIONS.map((d) => d.label);
 const platformOptions = (current: string) =>
   [
     ...destinationPlatforms,
@@ -540,7 +646,7 @@ function composerView() {
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
       .map(
         (d) =>
-          `<article class="post-card"><div class="section-row"><h3>${escape(d.title)}</h3>${badge(d.campaign || "GhostPost")}</div><p class="post-text">${escape(d.text?.slice(0, 240))}</p><small>${escape(d.platform)} · ${d.plannedAt ? "Planned " + escape(date(d.plannedAt)) : "Unscheduled"}</small><div class="actions">${button("Edit", "edit-draft", `data-id="${escape(d.id)}"`, "subtle")}${button("Cross-post", "prepare-draft", `data-id="${escape(d.id)}"`, "subtle")}${button("Duplicate", "duplicate", `data-id="${escape(d.id)}"`, "text-button")}${button("Archive", "archive", `data-kind="drafts" data-id="${escape(d.id)}"`, "text-button")}</div></article>`,
+          `<article class="post-card"><div class="section-row"><h3>${escape(d.title)}</h3>${badge(d.campaign || "GhostPost")}${d.sourcePostId ? badge("Buffer source", "good") : ""}</div><p class="post-text">${escape(d.text?.slice(0, 240))}</p><small>${escape(d.platform)} · ${d.plannedAt ? "Planned " + escape(date(d.plannedAt)) : "Unscheduled"}</small><div class="actions">${button("Edit", "edit-draft", `data-id="${escape(d.id)}"`, "subtle")}${button("Cross-post", "prepare-draft", `data-id="${escape(d.id)}"`, "subtle")}${button("Duplicate", "duplicate", `data-id="${escape(d.id)}"`, "text-button")}${button("Archive", "archive", `data-kind="drafts" data-id="${escape(d.id)}"`, "text-button")}</div></article>`,
       )
       .join("") ||
     noData(
@@ -554,7 +660,7 @@ function historyView() {
   const groups = campaignGroups(posts).sort(
     (a, b) => postTime(b[0]) - postTime(a[0]),
   );
-  return `<div class="view-title"><div class="section-label">A RECORD OF THE WORK</div><h1>Publishing history<span class="pink">.</span></h1><p>API-reported Buffer activity and your own manual completion records.</p></div>${filters()}<div class="actions">${button("Refresh history", "sync-history", busy || !linked ? "disabled" : "", "subtle")}</div>${posts.length ? groups.map(campaignCard).join("") : noData("No Buffer history loaded", historyLoaded ? "No records match your current filters." : "Refresh history to retrieve published and failed posts.")}${historyCursor ? button("Load more history", "more-history", busy ? "disabled" : "", "subtle wide") : ""}<div class="section-row"><h2>Manual posting log</h2><small>User-reported, never API-verified</small></div>${
+  return `<div class="view-title"><div class="section-label">A RECORD OF THE WORK</div><h1>Publishing history<span class="pink">.</span></h1><p>API-reported Buffer activity and your own manual completion records.</p></div>${filters()}<div class="actions">${button("Refresh history", "sync-history", busy || !linked ? "disabled" : "", "subtle")}</div>${posts.length ? groups.map((g) => campaignCard(g)).join("") : noData("No Buffer history loaded", historyLoaded ? "No records match your current filters." : "Refresh history to retrieve published and failed posts.")}${historyCursor ? button("Load more history", "more-history", busy ? "disabled" : "", "subtle wide") : ""}<div class="section-row"><h2>Manual posting log</h2><small>User-reported, never API-verified</small></div>${
     active(ws.tasks)
       .filter(
         (task) =>
@@ -577,6 +683,43 @@ function bufferSetup() {
     return `<div class="setup-notice" role="status"><h3>Couldn’t check the Buffer setup</h3><p>GhostPost couldn’t verify its Buffer configuration just now — this is usually a brief connection problem, not missing credentials. ${escape(statusError)}</p><div class="actions">${button("Check setup again", "check-setup", busy ? "disabled" : "", "subtle")}</div></div>`;
   return `<div class="setup-notice" role="status"><h3>Finish connecting this deployment</h3><p>GhostPost is live, but the Buffer app credentials have not been added to Vercel yet. The deployment owner needs to finish these steps once.</p><ol><li>Add <code>BUFFER_CLIENT_ID</code> and <code>BUFFER_CLIENT_SECRET</code> as sensitive Production environment variables in <a href="https://vercel.com/xfactor21s-projects/ghostpost/settings/environment-variables" target="_blank" rel="noopener noreferrer">Vercel settings ↗</a>.</li><li>Add this redirect URL to the existing Buffer developer app:<code class="callback-url">https://ghostpost.planet-x.co/api/auth/buffer/callback</code>${button("Copy redirect URL", "copy-callback", "", "text-button")}</li><li>Redeploy GhostPost, then choose Connect Buffer.</li></ol><small>Use the existing client credentials. Keep them out of drafts, exports, and chat.</small></div>`;
 }
+const roadmap: { title: string; detail: string }[] = [
+  {
+    title: "Browser extension for automatic posting",
+    detail:
+      "A GhostPost companion extension that can fill in each platform's composer and publish for you, instead of copy-and-paste by hand. It needs per-site permissions and each platform's rules — the biggest next step.",
+  },
+  {
+    title: "Per-platform caption adaptation",
+    detail:
+      "Captions shaped for each destination — character counts, hashtag style, link placement — instead of one caption pasted everywhere.",
+  },
+  {
+    title: "Campaign merge / split",
+    detail:
+      "Merge two campaign cards that belong together, or split one apart, and remember the choice across syncs.",
+  },
+  {
+    title: "First-run checklist",
+    detail:
+      "A short get-set-up list — connect Buffer, add destinations, complete a first post — so a new user always knows the next step.",
+  },
+  {
+    title: "History filters & completion stats",
+    detail:
+      "Filter history by destination and date, plus a small stats row: posts completed this week, most-used destination.",
+  },
+  {
+    title: "Draft templates",
+    detail:
+      "Starter templates — announcement, link share, behind-the-scenes, question — so a draft starts from structure, not a blank box.",
+  },
+  {
+    title: "Keyboard shortcuts",
+    detail:
+      "N new draft, S sync, / search, Esc close, with a help overlay listing them.",
+  },
+];
 function settingsView() {
   const archived = (["drafts", "destinations", "tasks"] as const).flatMap(
     (kind) =>
@@ -587,27 +730,27 @@ function settingsView() {
   )
     .map(
       (d) =>
-        `<div class="destination"><div><strong>${escape(d.name)}</strong><small>${escape(d.platform)} · ${d.active === false ? "Inactive" : "Active"}</small><small>${escape(d.url)}</small></div><div class="actions">${button("Edit", "edit-destination", `data-id="${escape(d.id)}"`, "subtle")}${button("Archive", "archive", `data-kind="destinations" data-id="${escape(d.id)}"`, "text-button")}</div></div>`,
+        `<div class="destination"><div><span class="dest-icon" aria-hidden="true">${destinationIcon(d.platform || "Custom")}</span><strong>${escape(d.name)}</strong><small>${escape(d.platform)} · ${d.active === false ? "Inactive" : "Active"}</small><small>${escape(d.url)}</small></div><div class="actions">${button("Edit", "edit-destination", `data-id="${escape(d.id)}"`, "subtle")}${button("Archive", "archive", `data-kind="destinations" data-id="${escape(d.id)}"`, "text-button")}</div></div>`,
     )
     .join(
       "",
-    )}<form id="destination-form"><h3>${destinationEditor.id ? "Edit destination" : "Add a destination"}</h3><div class="form-grid">${field("Destination name", "name", destinationEditor.name, 'required maxlength="100"')}<label>Platform<select name="platform" required>${platformOptions(destinationEditor.platform || "")}</select></label></div>${field("Destination URL", "url", destinationEditor.url, 'required maxlength="2048" placeholder="https://www.reddit.com/r/yourcommunity/"', "url")}${field("Preferred content format", "format", destinationEditor.format, 'maxlength="120"')}<label>Posting instructions<textarea name="instructions" rows="2" maxlength="2000">${escape(destinationEditor.instructions)}</textarea></label><label>Notes<textarea name="notes" rows="2" maxlength="2000">${escape(destinationEditor.notes)}</textarea></label><label class="check"><input type="checkbox" name="active" ${destinationEditor.active !== false ? "checked" : ""}> Active destination</label><div class="actions"><button class="primary" ${busy || !user ? "disabled" : ""}>Save destination</button>${button("Clear form", "new-destination", "", "text-button")}</div></form></section><section class="panel"><h2>Data & security</h2><p>Buffer credentials stay encrypted on the server. GhostPost data is scoped to your signed-in account. Disconnect clears stored credentials; revoke the grant in Buffer settings to remove upstream authorization.</p><p class="hint">This alpha supports up to 100 records per collection and 220 KB per workspace. Export includes your drafts, destinations and manual records, without credentials.</p><div class="actions">${button("Export workspace JSON", "export", !user ? "disabled" : "", "subtle")}${button("Import workspace JSON", "import", !user || busy ? "disabled" : "", "subtle")}${button("Reload workspace", "reload-workspace", !user || busy ? "disabled" : "", "subtle")}<a class="button subtle" href="/privacy" target="_blank" rel="noopener noreferrer">Privacy policy ↗</a></div><h3>Recoverable archive</h3>${archived.map(({ kind, item }) => `<div class="archive-row"><span>${escape(item.title || item.name || item.destinationName)} <small>(${kind})</small></span>${button("Restore", "restore", `data-kind="${kind}" data-id="${escape(item.id)}"`, "text-button")}</div>`).join("") || '<p class="quiet">Archive is empty.</p>'}</section>`;
+    )}<form id="destination-form"><h3>${destinationEditor.id ? "Edit destination" : "Add a destination"}</h3><div class="form-grid">${field("Destination name", "name", destinationEditor.name, 'required maxlength="100"')}<label>Platform<select name="platform" required>${platformOptions(destinationEditor.platform || "")}</select></label></div>${field("Destination URL", "url", destinationEditor.url, 'required maxlength="2048" placeholder="https://www.reddit.com/r/yourcommunity/"', "url")}${field("Preferred content format", "format", destinationEditor.format, 'maxlength="120"')}<label>Posting instructions<textarea name="instructions" rows="2" maxlength="2000">${escape(destinationEditor.instructions)}</textarea></label><label>Notes<textarea name="notes" rows="2" maxlength="2000">${escape(destinationEditor.notes)}</textarea></label><label class="check"><input type="checkbox" name="active" ${destinationEditor.active !== false ? "checked" : ""}> Active destination</label><div class="actions"><button class="primary" ${busy || !user ? "disabled" : ""}>Save destination</button>${button("Clear form", "new-destination", "", "text-button")}</div></form></section><section class="panel"><h2>Data & security</h2><p>Buffer credentials stay encrypted on the server. GhostPost data is scoped to your signed-in account. Disconnect clears stored credentials; revoke the grant in Buffer settings to remove upstream authorization.</p><p class="hint">This alpha supports up to 100 records per collection and 220 KB per workspace. Export includes your drafts, destinations and manual records, without credentials.</p><div class="actions">${button("Export workspace JSON", "export", !user ? "disabled" : "", "subtle")}${button("Import workspace JSON", "import", !user || busy ? "disabled" : "", "subtle")}${button("Reload workspace", "reload-workspace", !user || busy ? "disabled" : "", "subtle")}<a class="button subtle" href="/privacy" target="_blank" rel="noopener noreferrer">Privacy policy ↗</a></div><h3>Recoverable archive</h3>${archived.map(({ kind, item }) => `<div class="archive-row"><span>${escape(item.title || item.name || item.destinationName)} <small>(${kind})</small></span>${button("Restore", "restore", `data-kind="${kind}" data-id="${escape(item.id)}"`, "text-button")}</div>`).join("") || '<p class="quiet">Archive is empty.</p>'}</section><section class="panel planetx-panel"><div class="planetx-head"><span class="planetx-mark large" aria-hidden="true">${planetXMark}</span><div><h2>Planet X</h2><p>planet.X is an independent software studio and music label run by Chris Frerking (xFactor) — apps and loud music. GhostPost is one of its apps.</p></div></div><div class="actions"><a class="button primary" href="https://planet-x.co" target="_blank" rel="noopener noreferrer">Visit planet-x.co ↗</a><a class="button subtle" href="https://www.planet-x.co/apps" target="_blank" rel="noopener noreferrer">Explore the App Lab ↗</a></div></section><section class="panel"><h2>Roadmap — what's next</h2><p>Concepts for what comes next — ideas under consideration, not promises and not shipped.</p><ol class="roadmap">${roadmap.map((item) => `<li><strong>${escape(item.title)}</strong><span>${escape(item.detail)}</span></li>`).join("")}</ol></section>`;
 }
 function preparePanel() {
   if (!prepare) return "";
   const dest = ws.destinations.find((d) => d.id === prepare!.destinationId);
-  return `<dialog open id="manual-dialog" aria-labelledby="manual-title"><div class="section-row"><div><span class="section-label">THE HUMAN LAST MILE</span><h2 id="manual-title">Prepare a cross-post</h2></div>${button("Close", "close-prepare", 'aria-label="Close manual cross-post"', "subtle")}</div><p class="hint">1. Review → 2. Copy → 3. Open destination → 4. Publish manually → 5. Return and mark complete.</p>${message ? `<div class="notice" role="alert">${escape(message)}</div>` : ""}${taskSourcePost ? mediaPreview(taskSourcePost) : prepare.sourcePostId ? '<p class="hint">Source media will load when Buffer is connected.</p>' : ""}<form id="manual-form"><label>Destination<select name="destinationId" required><option value="">Select an active destination</option>${ws.destinations
+  return `<dialog open id="manual-dialog" aria-labelledby="manual-title"><div class="section-row"><div><span class="section-label">THE HUMAN LAST MILE</span><h2 id="manual-title">Prepare a cross-post</h2></div>${button("Close", "close-prepare", 'aria-label="Close manual cross-post"', "subtle")}</div><p class="hint">1. Review → 2. Copy → 3. Open destination → 4. Publish manually → 5. Return and mark complete.</p>${message ? `<div class="notice" role="alert">${escape(message)}</div>` : ""}${taskSourcePost ? mediaPreview(taskSourcePost) : prepare.sourcePostId ? '<p class="hint">Source media will load when Buffer is connected.</p>' : ""}<form id="manual-form"><div class="dest-listbox-wrap"><span class="dest-listbox-label" id="dest-listbox-label">Destination</span><div class="dest-listbox" role="listbox" aria-labelledby="dest-listbox-label" tabindex="0">${ws.destinations
     .filter(
       (d) =>
         (!d.archived && d.active !== false) || d.id === prepare!.destinationId,
     )
     .map(
       (d) =>
-        `<option value="${escape(d.id)}" ${d.id === prepare!.destinationId ? "selected" : ""}>${escape(d.name)} · ${escape(d.platform)}</option>`,
+        `<button type="button" role="option" aria-selected="${d.id === prepare!.destinationId}" data-action="prepare-destination" data-id="${escape(d.id)}" class="dest-option${d.id === prepare!.destinationId ? " selected" : ""}"><span class="dest-icon" aria-hidden="true">${destinationIcon(d.platform || "Custom")}</span><span>${escape(d.name)}</span><small>${escape(d.platform)}</small></button>`,
     )
     .join(
       "",
-    )}</select></label>${!active(ws.destinations).length ? `<p>Add a destination in Settings first.</p>${button("Open Settings", "destinations", "", "subtle")}` : ""}${dest ? `<div class="notice"><strong>${escape(dest.format || "Destination guidance")}</strong><p>${escape(dest.instructions || "Review this destination’s current posting rules before publishing.")}</p><small>${escape(dest.notes)}</small></div>` : ""}<label>Destination-specific copy<textarea name="text" rows="7" required maxlength="10000">${escape(prepare.text)}</textarea></label><small id="manual-count">${prepare.text?.length || 0} characters</small>${field("Published URL (optional)", "resultUrl", prepare.resultUrl, 'maxlength="2048"', "url")}<label>Completion notes<textarea name="notes" rows="2" maxlength="2000">${escape(prepare.notes)}</textarea></label><div class="actions">${button("Copy caption", "copy-task", "", "subtle")}${link(dest?.url || prepare.destinationUrl, "Open destination")}<button class="primary" ${busy || !user ? "disabled" : ""}>Save manual task</button></div>${prepare.id ? `<div class="completion"><label class="check"><input type="checkbox" name="confirmed" id="manual-confirm"> I published this myself and want to record completion.</label>${button(prepare.state === "complete" ? "Reopen task" : "Mark complete", "complete-task", busy ? "disabled" : "", "subtle")}<p class="hint">Completion is your report, not confirmation from the social platform.</p></div>` : '<p class="hint">Save this task before recording completion.</p>'}</form></dialog><div class="modal-backdrop"></div>`;
+    )}</div></div>${!active(ws.destinations).length ? `<p>Add a destination in Settings first.</p>${button("Open Settings", "destinations", "", "subtle")}` : ""}${dest ? `<div class="notice"><strong>${escape(dest.format || "Destination guidance")}</strong><p>${escape(dest.instructions || "Review this destination’s current posting rules before publishing.")}</p><small>${escape(dest.notes)}</small></div>` : ""}<label>Destination-specific copy<textarea name="text" rows="7" required maxlength="10000">${escape(prepare.text)}</textarea></label><small id="manual-count">${prepare.text?.length || 0} characters</small>${field("Published URL (optional)", "resultUrl", prepare.resultUrl, 'maxlength="2048"', "url")}<label>Completion notes<textarea name="notes" rows="2" maxlength="2000">${escape(prepare.notes)}</textarea></label><div class="actions">${button("Copy caption", "copy-task", "", "subtle")}${link(dest?.url || prepare.destinationUrl, "Open destination")}<button class="primary" ${busy || !user ? "disabled" : ""}>Save manual task</button></div>${prepare.id ? `<div class="completion"><label class="check"><input type="checkbox" name="confirmed" id="manual-confirm"> I published this myself and want to record completion.</label>${button(prepare.state === "complete" ? "Reopen task" : "Mark complete", "complete-task", busy ? "disabled" : "", "subtle")}<p class="hint">Completion is your report, not confirmation from the social platform.</p></div>` : '<p class="hint">Save this task before recording completion.</p>'}</form></dialog><div class="modal-backdrop"></div>`;
 }
 function insightsPanel() {
   const pending = active(ws.tasks).filter((t) => t.state !== "complete").length;
@@ -618,14 +761,14 @@ function insightsPanel() {
   return `<aside class="insights" aria-label="Mission intelligence"><span class="section-label">✦ LIVE INTELLIGENCE</span><h2>Signal check<span class="cyan">.</span></h2><div class="health"><span class="dot ${linked && !reconnect ? "healthy" : "danger"}"></span><strong>${linked && !reconnect ? "Buffer linked" : reconnect ? "Reconnect needed" : "Buffer offline"}</strong><small>${lastSync ? "Last sync " + escape(date(lastSync)) : "No verified sync yet"}</small></div><div class="metric-grid"><div><strong>${channels.length}</strong><span>Channels loaded</span></div><div><strong>${queue.length}</strong><span>Queue loaded</span></div><div><strong>${pending}</strong><span>Manual pending</span></div><div><strong>${completed}</strong><span>User-completed</span></div></div><div class="panel inset"><h3>Next signal</h3>${next ? `<p>${escape((next.text || "").slice(0, 125))}</p>${button("Prepare next ↗", "next-buffer", "", "primary")}` : `<p>${linked ? "Refresh your queue to find the next post." : "Connect Buffer to activate your publishing radar."}</p>`}</div><div class="footnote"><span class="dot"></span><p>Real Buffer data only. Manual completions are user-reported.</p></div></aside>`;
 }
 function dock() {
-  return `<div class="smart-dock" role="toolbar" aria-label="Quick actions">${dockButton(dockIcons.home, "Home", "today", 'aria-label="Go home"')}${dockButton(dockIcons.next, "Next post", "next-buffer", (!linked || !queue.length ? "disabled " : "") + 'aria-label="Prepare next Buffer post"', "dock-primary")}${dockButton(dockIcons.draft, "Draft", "new", 'aria-label="Write a draft"')}${dockButton(dockIcons.sync, "Sync", "sync", (!linked || busy ? "disabled " : "") + 'aria-label="Sync Buffer"')}${dockButton(dockIcons.guide, "Guide", "coach-open", 'aria-label="Open guide"')}</div>`;
+  return `<div class="smart-dock" role="toolbar" aria-label="Quick actions">${dockButton(dockIcons.next, "Next post", "next-buffer", (!linked || !queue.length ? "disabled " : "") + 'aria-label="Prepare next Buffer post"', "dock-primary")}${dockButton(dockIcons.sync, "Sync", "sync", (!linked || busy ? "disabled " : "") + 'aria-label="Sync Buffer"')}${dockButton(dockIcons.guide, "Guide", "coach-open", 'aria-label="Open guide"')}</div>`;
 }
 function render() {
   if (booting) return;
   const focus = document.activeElement as HTMLInputElement | null;
   const focusId = focus?.id;
   const selection = focus?.selectionStart;
-  app.innerHTML = `<header class="topbar"><a href="#today" class="wordmark"><span class="brand-ghost">${ghost}</span><span>Ghost<span class="pink">Post</span><small>by planet.X <b>✕</b> <i>v0.4.0 · alpha</i></small></span></a><nav aria-label="Workspace">${navigation()}</nav><div class="account">${badge(linked ? "Buffer connected" : configured ? "Buffer not connected" : "Buffer setup needed", linked ? "good" : "")}${button(user ? escape(user.name?.split(" ")[0] || "Account") : "Sign in", user ? "account" : "signin", busy ? "disabled" : "", "subtle")}</div></header>${!user ? `<div class="signin-banner"><span><strong>Your publishing flow starts here.</strong> Sign in for private drafts, destinations and Buffer activity.</span>${button("Sign in to GhostPost", "signin", busy ? "disabled" : "", "primary")}</div>` : ""}${message ? `<div class="alert" role="alert"><span>${escape(message)}</span>${button("Dismiss", "dismiss", "", "text-button")}</div>` : ""}${!navigator.onLine ? '<div class="alert">You’re offline. Keep this page open to preserve unsaved text. Saving and Buffer sync need a connection.</div>' : ""}<div class="workspace">${timeline()}<main id="main" tabindex="-1">${{ today: todayView, queue: queueView, composer: composerView, history: historyView, settings: settingsView }[view]()}</main>${insightsPanel()}</div>${dock()}${preparePanel()}${batchPanel()}${coachPanel()}`;
+  app.innerHTML = `<header class="topbar"><a href="#today" class="wordmark"><span class="brand-ghost">${ghost}</span><span>Ghost<span class="pink">Post</span><small>by planet.X <b>✕</b> <i>v0.4.0 · alpha</i></small></span></a><nav aria-label="Workspace">${navigation()}</nav><div class="account">${badge(linked ? "Buffer connected" : configured ? "Buffer not connected" : "Buffer setup needed", linked ? "good" : "")}${button(user ? escape(user.name?.split(" ")[0] || "Account") : "Sign in", user ? "account" : "signin", busy ? "disabled" : "", "subtle")}</div><a class="planetx-link" href="https://www.planet-x.co/apps" target="_blank" rel="noopener noreferrer" aria-label="planet.X App Lab — try more apps from planet.X"><span class="planetx-mark" aria-hidden="true">${planetXMark}</span><span class="planetx-word">planet<span class="pink">.X</span><small>App Lab</small></span></a></header>${!user ? `<div class="signin-banner"><span><strong>Your publishing flow starts here.</strong> Sign in for private drafts, destinations and Buffer activity.</span>${button("Sign in to GhostPost", "signin", busy ? "disabled" : "", "primary")}</div>` : ""}${message ? `<div class="alert" role="alert"><span>${escape(message)}</span>${button("Dismiss", "dismiss", "", "text-button")}</div>` : ""}${!navigator.onLine ? '<div class="alert">You’re offline. Keep this page open to preserve unsaved text. Saving and Buffer sync need a connection.</div>' : ""}<div class="workspace">${timeline()}<main id="main" tabindex="-1">${{ today: todayView, queue: queueView, composer: composerView, history: historyView, settings: settingsView }[view]()}</main>${insightsPanel()}</div>${dock()}${preparePanel()}${batchPanel()}${coachPanel()}`;
   if (
     focusId &&
     [
@@ -797,7 +940,12 @@ function openPrepare(item: Item, ref: string) {
     destinationId: "",
   };
   render();
-  document.querySelector<HTMLSelectElement>("#manual-form select")?.focus();
+  const selectedOption = document.querySelector<HTMLElement>(
+    "#manual-form .dest-option.selected",
+  );
+  if (selectedOption) selectedOption.focus();
+  else
+    document.querySelector<HTMLElement>("#manual-form .dest-listbox")?.focus();
 }
 async function saveDraft() {
   editor = await save("drafts", {
@@ -840,6 +988,26 @@ app.addEventListener("input", (event) => {
   }
 });
 app.addEventListener("change", (event) => {
+  const queueTarget = event.target as HTMLInputElement;
+  if (queueTarget.dataset.queueSelect) {
+    queueTarget.checked
+      ? queueSelected.add(queueTarget.dataset.queueSelect)
+      : queueSelected.delete(queueTarget.dataset.queueSelect);
+    render();
+    return;
+  }
+  if (queueTarget.dataset.queueSelectGroup) {
+    const group = visibleGroups().find(
+      (g) => groupKey(g) === queueTarget.dataset.queueSelectGroup,
+    );
+    if (group) {
+      const all = group.every((p) => queueSelected.has(p.id));
+      for (const p of group)
+        all ? queueSelected.delete(p.id) : queueSelected.add(p.id);
+    }
+    render();
+    return;
+  }
   const mediaTarget = event.target as HTMLInputElement;
   if (mediaTarget.dataset.mediaPost && mediaTarget.dataset.mediaKey) {
     const source = [...queue, ...history, batchPost, taskSourcePost].find(
@@ -931,8 +1099,8 @@ app.addEventListener(
     if (dialog.id === "batch-dialog") {
       event.preventDefault();
       if (!batchDirty || confirm("Discard your unsaved destination edits?")) {
-        batchPost = null;
-        batchDirty = false;
+        finishBatchDialog();
+        maybeOpenPendingGuide();
         render();
       }
     }
@@ -943,6 +1111,7 @@ app.addEventListener(
       ) {
         prepare = null;
         taskSourcePost = null;
+        maybeOpenPendingGuide();
         render();
       }
     }
@@ -981,18 +1150,34 @@ app.addEventListener("click", (event) => {
   const kind = target.dataset.kind as "drafts" | "destinations" | "tasks";
   const post = [...queue, ...history].find((item) => item.id === id);
   if (action === "coach-dismiss") {
-    try {
-      localStorage.setItem(coachKey(), "seen");
-    } catch {
-      /* Optional guide preference. */
-    }
-    coachVisible = false;
+    dismissCoach();
     render();
+    return;
+  }
+  if (action === "coach-next") {
+    if (guidePage < guidePages.length - 1) guidePage += 1;
+    render();
+    document.querySelector<HTMLElement>(".coach-card")?.focus();
+    return;
+  }
+  if (action === "coach-back") {
+    if (guidePage > 0) guidePage -= 1;
+    render();
+    document.querySelector<HTMLElement>(".coach-card")?.focus();
+    return;
+  }
+  if (action === "coach-page") {
+    const n = Number(id);
+    if (Number.isInteger(n) && n >= 0 && n < guidePages.length)
+      guidePage = n;
+    render();
+    document.querySelector<HTMLElement>(".coach-card")?.focus();
     return;
   }
   if (action === "coach-open") {
     if (prepare || batchPost) {
-      toast("Close the task editor to see the guide.");
+      coachPending = true;
+      toast("The guide will open when the task editor closes.");
       return;
     }
     showCoach(true);
@@ -1096,14 +1281,19 @@ app.addEventListener("click", (event) => {
   if (action === "batch-close") {
     if (batchDirty && !confirm("Discard your unsaved destination edits?"))
       return;
-    batchPost = null;
-    batchDirty = false;
+    finishBatchDialog();
+    maybeOpenPendingGuide();
     render();
     return;
   }
   if (action === "batch-settings") {
+    bulkPrepareRemaining = [];
+    bulkPrepareTotal = 0;
+    bulkPrepareDone = 0;
     batchPost = null;
     navigate("settings");
+    maybeOpenPendingGuide();
+    render();
     return;
   }
   if (action === "batch-copy") {
@@ -1194,7 +1384,17 @@ app.addEventListener("click", (event) => {
         });
       batchPost = null;
       batchDirty = false;
-      toast("Saved " + dest.length + " manual tasks. Nothing was published.");
+      if (bulkPrepareTotal > 0) {
+        bulkPrepareDone += 1;
+        const more = bulkPrepareRemaining.length > 0;
+        advanceBulkPrepare();
+        if (more)
+          toast(
+            "Saved " + dest.length + " manual tasks. Nothing was published.",
+          );
+      } else {
+        toast("Saved " + dest.length + " manual tasks. Nothing was published.");
+      }
     });
     return;
   }
@@ -1221,6 +1421,7 @@ app.addEventListener("click", (event) => {
     return;
   }
   if (action === "new") {
+    event.preventDefault();
     if (dirty && !confirm("Discard unsaved draft changes?")) return;
     editor = { id: "", title: "", text: "", platform: "general" };
     dirty = false;
@@ -1284,6 +1485,16 @@ app.addEventListener("click", (event) => {
     );
     return;
   }
+  if (action === "prepare-destination" && prepare) {
+    prepare = { ...prepare, destinationId: id || "" };
+    render();
+    document
+      .querySelector<HTMLElement>(
+        `[data-action="prepare-destination"][data-id="${CSS.escape(id || "")}"]`,
+      )
+      ?.focus();
+    return;
+  }
   if (action === "prepare-draft") {
     const found = ws.drafts.find((d) => d.id === id);
     if (!found) {
@@ -1291,6 +1502,21 @@ app.addEventListener("click", (event) => {
       return;
     }
     openPrepare(found, "draft:" + id);
+    if (found.sourcePostId) {
+      taskSourcePost = null;
+      void run(async () => {
+        taskSourcePost = (
+          await api.post("/api/buffer/post", {
+            postId: found.sourcePostId,
+          })
+        ).data.post;
+        if (taskSourcePost && found.sourceAssetKeys)
+          mediaSelected.set(
+            taskSourcePost.id,
+            new Set(found.sourceAssetKeys),
+          );
+      });
+    }
     return;
   }
   if (action === "open-task") {
@@ -1321,6 +1547,7 @@ app.addEventListener("click", (event) => {
     ) {
       prepare = null;
       taskSourcePost = null;
+      maybeOpenPendingGuide();
       render();
     }
     return;
@@ -1328,6 +1555,8 @@ app.addEventListener("click", (event) => {
   if (action === "destinations") {
     prepare = null;
     navigate("settings");
+    maybeOpenPendingGuide();
+    render();
     return;
   }
   if (action === "copy-post") {
@@ -1340,6 +1569,187 @@ app.addEventListener("click", (event) => {
   }
   if (action === "copy-task") {
     void copy(prepare?.text);
+    return;
+  }
+  if (action === "bulk-select-all") {
+    for (const p of filtered(queue)) queueSelected.add(p.id);
+    render();
+    return;
+  }
+  if (action === "bulk-clear") {
+    queueSelected.clear();
+    render();
+    return;
+  }
+  if (action === "bulk-copy") {
+    const posts = selectedQueuePosts();
+    if (!posts.length) {
+      toast("Select at least one post.");
+      return;
+    }
+    void copy(
+      posts
+        .map(
+          (p) =>
+            `--- ${channels.find((c) => c.id === p.channelId)?.name || "Buffer"} · ${date(p.sentAt || p.dueAt || p.createdAt)} ---\n${p.text || "Media-only post"}`,
+        )
+        .join("\n\n"),
+    );
+    return;
+  }
+  if (action === "bulk-drafts") {
+    const posts = selectedQueuePosts();
+    const withText = posts.filter((p) => (p.text || "").trim());
+    const skipped = posts.length - withText.length;
+    if (!posts.length) {
+      toast("Select at least one post.");
+      return;
+    }
+    if (!withText.length) {
+      toast("Selected posts have no caption text to save as drafts.");
+      return;
+    }
+    void run(async () => {
+      if (ws.drafts.length + withText.length > 100)
+        throw new Error(
+          `Adding ${withText.length} drafts would exceed the 100-draft limit (${ws.drafts.length} saved). Archive old drafts first.`,
+        );
+      for (const post of withText)
+        await save("drafts", {
+          id: "",
+          title: draftTitleFor(post),
+          text: post.text || "",
+          platform: "general",
+          campaign: "",
+          plannedAt: "",
+          sourcePostId: post.id,
+          sourceChannelId: post.channelId,
+          sourceAssetKeys: [
+            ...(mediaSelected.get(post.id) ||
+              new Set(post.assets?.map((a) => a.key))),
+          ],
+          contentRef: "buffer:" + post.id,
+        });
+      queueSelected.clear();
+      toast(
+        `Added ${withText.length} draft${withText.length === 1 ? "" : "s"} from Buffer posts. Source media stays linked.` +
+          (skipped
+            ? ` Skipped ${skipped} media-only post${skipped === 1 ? "" : "s"} with no caption.`
+            : ""),
+      );
+    });
+    return;
+  }
+  if (action === "bulk-prepare") {
+    const posts = selectedQueuePosts();
+    if (!posts.length) {
+      toast("Select at least one post.");
+      return;
+    }
+    bulkPrepareRemaining = [...posts];
+    bulkPrepareTotal = posts.length;
+    bulkPrepareDone = 0;
+    queueSelected.clear();
+    advanceBulkPrepare();
+    return;
+  }
+  if (action === "bulk-download") {
+    const posts = selectedQueuePosts();
+    if (!posts.length) {
+      toast("Select at least one post.");
+      return;
+    }
+    void run(async () => {
+      const items = posts.flatMap((post) =>
+        (post.assets || [])
+          .filter((asset) =>
+            (
+              mediaSelected.get(post.id) ||
+              new Set(post.assets?.map((a) => a.key))
+            ).has(asset.key),
+          )
+          .map((asset) => ({ post, asset })),
+      );
+      await downloadAssets(items, items.length > 1);
+      toast("Download prepared. Attach the files yourself before publishing.");
+    });
+    return;
+  }
+  if (action === "bulk-tasks") {
+    const all = selectedQueuePosts();
+    const posts = all.filter((p) => (p.text || "").trim());
+    const skipped = all.length - posts.length;
+    if (!posts.length) {
+      toast("Select at least one post with caption text.");
+      return;
+    }
+    const dest = active(ws.destinations).filter(
+      (d) => d.active !== false && url(d.url),
+    );
+    if (!dest.length) {
+      toast("Add an active destination in Settings first.");
+      return;
+    }
+    const total = posts.length * dest.length;
+    if (ws.tasks.length + total > 100) {
+      toast(
+        `That would save ${total} manual tasks but only ${100 - ws.tasks.length} task slots remain. Select fewer posts first.`,
+      );
+      return;
+    }
+    const currentBytes = new TextEncoder().encode(JSON.stringify(ws)).length;
+    const estimate = posts.reduce(
+      (sum, p) => sum + dest.length * ((p.text || "").length + 400),
+      0,
+    );
+    if (currentBytes + estimate > 220000) {
+      toast(
+        "That would exceed the 220 KB workspace limit. Select fewer posts first.",
+      );
+      return;
+    }
+    if (
+      !confirm(
+        `Save ${total} manual tasks (${posts.length} posts × ${dest.length} destinations)? Nothing will be published automatically.`,
+      )
+    )
+      return;
+    void run(async () => {
+      for (const post of posts) {
+        for (const d of dest) {
+          await save("tasks", {
+            id:
+              ws.tasks.find(
+                (t) =>
+                  t.contentRef === "buffer:" + post.id &&
+                  t.destinationId === d.id &&
+                  t.state !== "complete" &&
+                  !t.archived,
+              )?.id || "",
+            sourcePostId: post.id,
+            sourceChannelId: post.channelId,
+            sourceAssetKeys: [
+              ...(mediaSelected.get(post.id) ||
+                new Set(post.assets?.map((a) => a.key))),
+            ],
+            text: variantFor(post.text, d),
+            contentRef: "buffer:" + post.id,
+            destinationId: d.id,
+            destinationName: d.name,
+            destinationUrl: d.url,
+            state: "pending",
+            notes: "Prepared from Buffer. Publish manually.",
+          });
+        }
+      }
+      queueSelected.clear();
+      toast(
+        `Saved ${total} manual tasks. Nothing was published.` +
+          (skipped
+            ? ` Skipped ${skipped} media-only post${skipped === 1 ? "" : "s"} with no caption.`
+            : ""),
+      );
+    });
     return;
   }
   void run(async () => {
@@ -1391,6 +1801,11 @@ app.addEventListener("click", (event) => {
       prepare = null;
       batchSelected = [];
       batchDirty = false;
+      coachPending = false;
+      queueSelected.clear();
+      bulkPrepareRemaining = [];
+      bulkPrepareTotal = 0;
+      bulkPrepareDone = 0;
       mediaSelected.clear();
       selectedCampaignVersion.clear();
       reconnect = false;
@@ -1425,6 +1840,11 @@ app.addEventListener("click", (event) => {
       prepare = null;
       batchSelected = [];
       batchDirty = false;
+      coachPending = false;
+      queueSelected.clear();
+      bulkPrepareRemaining = [];
+      bulkPrepareTotal = 0;
+      bulkPrepareDone = 0;
       mediaSelected.clear();
       selectedCampaignVersion.clear();
       ws = emptyWorkspace();
@@ -1626,6 +2046,29 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("online", render);
 window.addEventListener("offline", render);
 document.addEventListener("keydown", (event) => {
+  const coachCard = (event.target as Element)?.closest?.(".coach-card");
+  if (coachCard && coachVisible) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      dismissCoach();
+      render();
+      return;
+    }
+    if (event.key === "ArrowRight" && guidePage < guidePages.length - 1) {
+      event.preventDefault();
+      guidePage += 1;
+      render();
+      document.querySelector<HTMLElement>(".coach-card")?.focus();
+      return;
+    }
+    if (event.key === "ArrowLeft" && guidePage > 0) {
+      event.preventDefault();
+      guidePage -= 1;
+      render();
+      document.querySelector<HTMLElement>(".coach-card")?.focus();
+      return;
+    }
+  }
   if (
     (event.ctrlKey || event.metaKey) &&
     event.key === "s" &&

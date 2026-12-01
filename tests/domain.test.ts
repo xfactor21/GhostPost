@@ -158,7 +158,13 @@ test("all application namespaces reach SQL; malformed namespaces never do", asyn
     /sslmode=verify-full/,
   );
 });
-import { shareLaunch, variantFor } from "../shared/handoff";
+import {
+  DESTINATIONS,
+  destinationIcon,
+  presetFor,
+  shareLaunch,
+  variantFor,
+} from "../shared/handoff";
 test("manual destination adaptation preserves captions and validates exact host boundaries", () => {
   const text = "Original #caption\n" + "x".repeat(400);
   assert.equal(variantFor(text, { platform: "bluesky" }), text);
@@ -181,4 +187,34 @@ test("manual destination adaptation preserves captions and validates exact host 
     shareLaunch({ url: "https://x.com/" }, "x".repeat(10000)).prefilled,
     false,
   );
+});
+test("destination presets cover every ghost destination with a brand icon", () => {
+  assert.equal(DESTINATIONS.length, 11);
+  assert.deepEqual(
+    DESTINATIONS.map((d) => d.label),
+    [
+      "X",
+      "Facebook",
+      "Reddit",
+      "Threads",
+      "Bluesky",
+      "TikTok",
+      "Instagram",
+      "YouTube Shorts",
+      "LinkedIn",
+      "Pinterest",
+      "Custom",
+    ],
+  );
+  for (const preset of DESTINATIONS) {
+    assert.match(preset.icon, /^<svg viewBox="0 0 24 24"/, preset.id);
+    assert.ok(preset.icon.includes("<path"), preset.id);
+    assert.ok(preset.baseUrl === "" || preset.baseUrl.startsWith("https://"));
+  }
+  assert.equal(presetFor("LinkedIn").baseUrl, "https://www.linkedin.com/");
+  assert.equal(presetFor("Pinterest").baseUrl, "https://www.pinterest.com/");
+  assert.equal(presetFor("linkedin").id, "linkedin");
+  assert.equal(presetFor("Something Else").label, "Custom");
+  assert.equal(destinationIcon("X"), presetFor("X").icon);
+  assert.equal(destinationIcon(""), presetFor("Custom").icon);
 });

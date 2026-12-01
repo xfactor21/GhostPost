@@ -464,6 +464,10 @@ function validated(
         platform: text(value.platform || "general", 40),
         campaign: text(value.campaign || "", 80),
         plannedAt: plannedDate(value.plannedAt),
+        // A draft copied from a Buffer post remembers its source, so the
+        // prepare dialog can re-show the source media via /api/buffer/post.
+        ...sourceReference(value),
+        contentRef: text(value.contentRef || "", 200),
       };
     if (kind === "destinations")
       return {

@@ -228,6 +228,227 @@ test("manual completion requires explicit confirmation; saved source reloads and
     "Draft without media",
   );
 });
+test("guide is seven pages with next/back/dots, Got it on the last page, and opens on the current view's page", async () => {
+  // The previous test leaves a manual dialog open; the guide is correctly
+  // suppressed while it is open, so close it before opening the guide.
+  if (document.querySelector("#manual-dialog"))
+    click('#manual-dialog [data-action="close-prepare"]');
+  location.hash = "#today";
+  window.dispatchEvent(new window.Event("hashchange"));
+  click('[data-action="coach-open"]');
+  let card = document.querySelector(".coach-card");
+  assert.ok(card, "guide card opens");
+  assert.match(card.getAttribute("aria-label"), /page 2 of 7/);
+  assert.match(card.querySelector("h2").textContent, /Mission Control/);
+  assert.equal(document.querySelectorAll(".coach-dot").length, 7);
+  click('[data-action="coach-back"]');
+  card = document.querySelector(".coach-card");
+  assert.match(card.getAttribute("aria-label"), /page 1 of 7/);
+  assert.match(card.querySelector("h2").textContent, /Welcome to GhostPost/);
+  assert.match(card.querySelector(".coach-tip").textContent, /Nothing here publishes for you/);
+  assert.equal(
+    document.querySelector('[data-action="coach-back"]').disabled,
+    true,
+  );
+  click('[data-action="coach-page"][data-id="6"]');
+  card = document.querySelector(".coach-card");
+  assert.match(card.getAttribute("aria-label"), /page 7 of 7/);
+  assert.match(card.querySelector("h2").textContent, /Shortcuts/);
+  assert.match(
+    document.querySelector(".coach-footer [data-action='coach-dismiss']")
+      .textContent,
+    /Got it/,
+  );
+  click(".coach-footer [data-action='coach-dismiss']");
+  assert.equal(document.querySelector(".coach-card"), null);
+});
+test("guide closes on Escape and moves pages with arrow keys", async () => {
+  location.hash = "#queue";
+  window.dispatchEvent(new window.Event("hashchange"));
+  click('[data-action="coach-open"]');
+  assert.match(
+    document.querySelector(".coach-card").getAttribute("aria-label"),
+    /page 3 of 7/,
+  );
+  const key = (k) => {
+    const e = new window.Event("keydown", { bubbles: true, cancelable: true });
+    e.key = k;
+    document.querySelector(".coach-card").dispatchEvent(e);
+  };
+  key("ArrowRight");
+  assert.match(
+    document.querySelector(".coach-card").getAttribute("aria-label"),
+    /page 4 of 7/,
+  );
+  key("ArrowLeft");
+  assert.match(
+    document.querySelector(".coach-card").getAttribute("aria-label"),
+    /page 3 of 7/,
+  );
+  key("Escape");
+  assert.equal(document.querySelector(".coach-card"), null);
+});
+test("guide requested while a task dialog is open waits until the dialog closes", async () => {
+  location.hash = "#queue";
+  window.dispatchEvent(new window.Event("hashchange"));
+  click('.campaign-card [data-action="batch-post"]');
+  assert.ok(document.querySelector("#batch-dialog"), "batch dialog open");
+  click('[data-action="coach-open"]');
+  assert.equal(document.querySelector(".coach-card"), null);
+  assert.match(
+    document.querySelector("#toast").textContent,
+    /when the task editor closes/,
+  );
+  click('#batch-dialog [data-action="batch-close"]');
+  const card = document.querySelector(".coach-card");
+  assert.ok(card, "guide auto-opens after the dialog closes");
+  assert.match(card.getAttribute("aria-label"), /page 3 of 7/);
+  click('[data-action="coach-dismiss"]');
+  assert.equal(document.querySelector(".coach-card"), null);
+});
+test("topbar New Post opens a blank composer and the dock has three buttons", async () => {
+  location.hash = "#today";
+  window.dispatchEvent(new window.Event("hashchange"));
+  click('nav [data-action="new"]');
+  assert.equal(location.hash, "composer");
+  assert.equal(document.querySelector("#composer-form textarea").value, "");
+  assert.equal(
+    document.querySelector('nav [data-action="new"]').textContent,
+    "New Post",
+  );
+  const dockButtons = document.querySelectorAll(".smart-dock [data-action]");
+  assert.equal(dockButtons.length, 3);
+  assert.deepEqual(
+    [...dockButtons].map((b) => b.dataset.action),
+    ["next-buffer", "sync", "coach-open"],
+  );
+  assert.equal(document.querySelector('[data-action="today"]'), null);
+});
+test("queue bulk selection copies captions, adds drafts, downloads media and saves manual tasks", async () => {
+  location.hash = "#queue";
+  window.dispatchEvent(new window.Event("hashchange"));
+  click('[data-action="bulk-select-all"]');
+  let bar = document.querySelector(".selection-bar");
+  assert.ok(bar, "selection bar");
+  assert.match(bar.textContent, /9 selected/);
+  click('[data-action="bulk-copy"]');
+  await until(() => copied.includes("Campaign 0"));
+  assert.ok(copied.includes("Campaign 2"), "all captions joined");
+  const draftsBefore = state.workspace.drafts.length;
+  click('[data-action="bulk-drafts"]');
+  await until(() => state.workspace.drafts.length === draftsBefore + 9);
+  const fromBuffer = state.workspace.drafts.filter((d) => d.sourcePostId);
+  assert.equal(fromBuffer.length, 9);
+  assert.equal(
+    fromBuffer[0].contentRef,
+    "buffer:" + fromBuffer[0].sourcePostId,
+  );
+  assert.deepEqual(fromBuffer[0].sourceAssetKeys, ["asset000", "asset001"]);
+  assert.equal(document.querySelector(".selection-bar"), null);
+  click('[data-action="bulk-select-all"]');
+  const tasksBefore = state.workspace.tasks.length;
+  click('[data-action="bulk-tasks"]');
+  await until(() => state.workspace.tasks.length === tasksBefore + 9);
+  assert.equal(document.querySelector(".selection-bar"), null);
+  click('[data-action="bulk-select-all"]');
+  const savedBefore = saved.length;
+  click('[data-action="bulk-download"]');
+  await until(() => saved.length === savedBefore + 1);
+  const zip = unzipSync(new Uint8Array(await saved[saved.length - 1].arrayBuffer()));
+  const manifest = JSON.parse(strFromU8(zip["captions-and-media.json"]));
+  // 17, not 18: the earlier campaign test deselected one attachment of one
+  // post, and bulk download respects the per-post media selection.
+  assert.equal(manifest.length, 17);
+  for (const item of manifest) {
+    const post = posts.find((p) => p.id === item.postId);
+    assert.equal(item.caption, post.text);
+    assert.ok(zip[item.file]);
+  }
+  click('[data-action="bulk-clear"]');
+  assert.equal(document.querySelector(".selection-bar"), null);
+});
+test("bulk prepare walks each selected post through the batch dialog", async () => {
+  location.hash = "#queue";
+  window.dispatchEvent(new window.Event("hashchange"));
+  const box = document.querySelector("input[data-queue-select-group]");
+  assert.ok(box, "campaign group checkbox");
+  box.checked = true;
+  box.dispatchEvent(new window.Event("change", { bubbles: true }));
+  assert.match(
+    document.querySelector(".selection-bar").textContent,
+    /3 selected/,
+  );
+  click('[data-action="bulk-prepare"]');
+  const tasksBefore = state.workspace.tasks.length;
+  for (let n = 1; n <= 3; n++) {
+    assert.ok(
+      document.querySelector("#batch-dialog"),
+      `batch dialog ${n} opens`,
+    );
+    assert.match(
+      document.querySelector("#batch-dialog").textContent,
+      new RegExp(`Bulk prepare: post ${n} of 3`),
+    );
+    click('#batch-dialog [data-action="batch-save"]');
+    if (n < 3) {
+      await until(() =>
+        document
+          .querySelector("#batch-dialog")
+          ?.textContent.includes(`Bulk prepare: post ${n + 1} of 3`),
+      );
+    }
+  }
+  await until(() => !document.querySelector("#batch-dialog"));
+  assert.match(
+    document.querySelector("#toast").textContent,
+    /Bulk prepare finished: all 3 prepared/,
+  );
+  // The earlier bulk-tasks step already saved pending tasks for these same
+  // posts × Reddit, so re-preparing updates them instead of duplicating.
+  assert.equal(state.workspace.tasks.length, tasksBefore);
+  for (const id of ["post-0-0", "post-0-1", "post-0-2"])
+    assert.ok(
+      state.workspace.tasks.some((t) => t.contentRef === "buffer:" + id),
+      id + " task exists",
+    );
+});
+test("settings destination rows and the prepare dialog show brand icons; the platform list includes LinkedIn and Pinterest", async () => {
+  location.hash = "#settings";
+  window.dispatchEvent(new window.Event("hashchange"));
+  assert.ok(
+    document.querySelector(".destination .dest-icon svg"),
+    "destination row icon",
+  );
+  const options = [
+    ...document.querySelectorAll(
+      '#destination-form select[name="platform"] option',
+    ),
+  ].map((o) => o.textContent);
+  assert.ok(options.includes("LinkedIn"));
+  assert.ok(options.includes("Pinterest"));
+  location.hash = "#composer";
+  window.dispatchEvent(new window.Event("hashchange"));
+  click('[data-action="prepare-draft"][data-id="draft"]');
+  assert.ok(
+    document.querySelector("#manual-dialog .dest-listbox"),
+    "prepare listbox",
+  );
+  assert.ok(
+    document.querySelector(
+      "#manual-dialog .dest-option .dest-icon svg",
+    ),
+    "prepare option icon",
+  );
+  assert.equal(document.querySelector("#manual-dialog select"), null);
+  click(
+    '#manual-dialog [data-action="prepare-destination"][data-id="reddit"]',
+  );
+  assert.equal(
+    document.querySelector("#manual-dialog .dest-option.selected").dataset.id,
+    "reddit",
+  );
+  // Leave the dialog open: the next test closes it as its first step.
+});
 test("Connect action posts to the correct route then navigates to the validated Buffer URL; logout clears private UI", async () => {
   click('#manual-dialog [data-action="close-prepare"]');
   location.hash = "#settings";
@@ -250,14 +471,20 @@ test("Connect action posts to the correct route then navigates to the validated 
   );
 });
 test("hero ghost carries a rotating tip sign", async () => {
-  click('[data-action="today"]');
+  location.hash = "#today";
+  window.dispatchEvent(new window.Event("hashchange"));
   assert.ok(document.querySelector(".hero-ghost svg"), "hero ghost");
   const sign = document.querySelector(".hero-sign");
   assert.ok(sign, "hero sign");
   const tips = document.querySelectorAll(".hero-sign .hero-tip");
-  assert.equal(tips.length, 3);
+  assert.equal(tips.length, 4);
   for (const tip of tips)
     assert.ok(tip.textContent.trim().length > 10, "tip text");
+  const planetTip = document.querySelector(
+    '.hero-sign .hero-tip a[href="https://planet-x.co"]',
+  );
+  assert.ok(planetTip, "fourth tip links to planet-x.co");
+  assert.match(planetTip.textContent, /planet-x\.co/);
 });
 test("guide card shows the ghost and the current page's tip", async () => {
   click('[data-action="coach-open"]');
@@ -281,4 +508,43 @@ test("empty states carry the ghost", async () => {
   const empty = document.querySelector(".empty");
   assert.ok(empty, "empty state");
   assert.ok(empty.querySelector(".empty-ghost svg"), "empty ghost");
+});
+test("header carries the Planet X logo linking to the App Lab", async () => {
+  const link = document.querySelector(".planetx-link");
+  assert.ok(link, "header Planet X link");
+  assert.equal(link.getAttribute("href"), "https://www.planet-x.co/apps");
+  assert.equal(link.getAttribute("target"), "_blank");
+  assert.ok(link.querySelector(".planetx-mark svg"), "traced planet mark");
+  assert.match(link.textContent, /planet\.X/);
+  assert.match(link.textContent, /App Lab/);
+});
+test("settings has a Planet X section and an itemized roadmap that is not promises", async () => {
+  location.hash = "#settings";
+  window.dispatchEvent(new window.Event("hashchange"));
+  const panel = document.querySelector(".planetx-panel");
+  assert.ok(panel, "Planet X panel");
+  assert.ok(panel.querySelector(".planetx-mark svg"), "Planet X mark");
+  assert.match(panel.textContent, /independent software studio/);
+  const mainLink = panel.querySelector('a[href="https://planet-x.co"]');
+  assert.ok(mainLink, "main site link");
+  assert.equal(mainLink.getAttribute("target"), "_blank");
+  assert.ok(
+    panel.querySelector('a[href="https://www.planet-x.co/apps"]'),
+    "App Lab link",
+  );
+  const items = document.querySelectorAll(".roadmap li");
+  assert.equal(items.length, 7);
+  assert.match(items[0].textContent, /Browser extension for automatic posting/);
+  assert.match(
+    document.querySelector(".roadmap").parentElement.textContent,
+    /not promises and not shipped/,
+  );
+});
+test("no light-theme switcher ships: dark stays the only theme", async () => {
+  assert.equal(document.querySelector('[data-action="theme"]'), null);
+  assert.equal(document.querySelector("[data-theme]"), null);
+  assert.equal(
+    document.querySelector(".planetx-link").getAttribute("href"),
+    "https://www.planet-x.co/apps",
+  );
 });

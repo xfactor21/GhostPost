@@ -221,6 +221,73 @@ nav a[aria-current] {
   gap: 12px;
   align-items: center;
 }
+/* Planet X header link (right side): the traced planet mark + wordmark.
+   The mark is a white disc, so it sits on the dark topbar as-is. */
+.planetx-link {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 12px 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #09060e50;
+  color: #fbf5ff;
+  font-weight: 800;
+  font-size: 17px;
+  letter-spacing: -0.04em;
+  line-height: 1.1;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.planetx-link:hover {
+  border-color: #c59be963;
+  color: #fff;
+}
+.planetx-mark {
+  width: 34px;
+  height: 20px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.planetx-mark svg {
+  width: 100%;
+  height: 100%;
+}
+.planetx-mark.large {
+  width: 68px;
+  height: 40px;
+}
+.planetx-word small {
+  display: block;
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  color: #bcabc9;
+}
+.planetx-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.planetx-head h2 {
+  margin-bottom: 6px;
+}
+.planetx-head p {
+  margin-bottom: 0;
+}
+.roadmap {
+  padding-left: 20px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #e4d2ef;
+}
+.roadmap li {
+  margin-bottom: 10px;
+}
+.roadmap li span {
+  display: block;
+  color: #c8bcd3;
+}
 .badge {
   display: inline-flex;
   align-items: center;
@@ -487,11 +554,23 @@ em {
   inset: 0;
   display: flex;
   align-items: center;
+  gap: 4px;
   padding: 10px 13px;
   font-size: 10px;
   line-height: 1.6;
   color: #ecd9f6;
   opacity: 0;
+  /* Hidden tips must not be clickable or focusable: visibility is toggled
+     in the keyframes below, so the planet-x.co link is only reachable while
+     its tip is showing. */
+  visibility: hidden;
+  pointer-events: none;
+}
+.hero-tip a {
+  color: var(--cyan);
+  text-decoration: underline;
+  pointer-events: auto;
+  white-space: nowrap;
 }
 .hero-tip:first-child {
   opacity: 1;
@@ -511,6 +590,9 @@ em {
   }
   .hero-tip:nth-child(3) {
     animation: ghost-tip-3 18s ease-in-out infinite;
+  }
+  .hero-tip:nth-child(4) {
+    animation: ghost-tip-4 18s ease-in-out infinite;
   }
 }
 @media (min-width: 661px) and (max-width: 1180px) {
@@ -534,40 +616,65 @@ em {
 }
 @keyframes ghost-tip-1 {
   0%,
-  26% {
+  19% {
     opacity: 1;
+    visibility: visible;
   }
-  31%,
+  23%,
   100% {
     opacity: 0;
+    visibility: hidden;
   }
 }
 @keyframes ghost-tip-2 {
   0%,
-  28% {
+  22% {
     opacity: 0;
+    visibility: hidden;
   }
-  33%,
-  59% {
+  26%,
+  44% {
     opacity: 1;
+    visibility: visible;
   }
-  64%,
+  48%,
   100% {
     opacity: 0;
+    visibility: hidden;
   }
 }
 @keyframes ghost-tip-3 {
   0%,
-  61% {
+  47% {
     opacity: 0;
+    visibility: hidden;
   }
-  66%,
-  92% {
+  51%,
+  69% {
     opacity: 1;
+    visibility: visible;
   }
-  97%,
+  73%,
   100% {
     opacity: 0;
+    visibility: hidden;
+  }
+}
+@keyframes ghost-tip-4 {
+  0%,
+  72% {
+    opacity: 0;
+    visibility: hidden;
+  }
+  76%,
+  94% {
+    opacity: 1;
+    visibility: visible;
+  }
+  98%,
+  100% {
+    opacity: 0;
+    visibility: hidden;
   }
 }
 .actions {
@@ -1077,6 +1184,12 @@ dialog .section-row .section-label {
   .topbar {
     padding: 14px;
   }
+  .planetx-word {
+    display: none;
+  }
+  .planetx-link {
+    padding: 6px;
+  }
   .wordmark {
     font-size: 22px;
   }
@@ -1510,7 +1623,7 @@ details[open] > summary {
   z-index: 45;
   right: 24px;
   bottom: 96px;
-  width: min(390px, calc(100vw - 32px));
+  width: min(420px, calc(100vw - 32px));
   padding: 22px;
   border: 1px solid #ef74c08c;
   border-radius: 17px;
@@ -1581,6 +1694,124 @@ details[open] > summary {
 }
 .coach-card .actions {
   margin-top: 14px;
+}
+.coach-top .text-button svg {
+  width: 14px;
+  height: 14px;
+  vertical-align: -2px;
+}
+.coach-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid #ef74c033;
+}
+.coach-footer .actions {
+  margin: 0;
+}
+.coach-dots {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.coach-dot {
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #ffffff2e;
+  cursor: pointer;
+}
+.coach-dot.active {
+  background: #ff55ab;
+}
+.coach-count {
+  font-size: 11px;
+  color: #e9d8f5;
+  white-space: nowrap;
+}
+.selection-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  margin: 12px 0;
+  border: 1px solid #ef74c08c;
+  border-radius: 12px;
+  background: #352043f8;
+}
+.selection-bar .actions {
+  margin: 0;
+}
+.queue-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+/* Destination brand marks (Simple Icons, 24x24) render at 16-20px, never
+   at the 14px dock size — brand marks are barely legible that small. */
+.dest-icon {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 6px;
+  color: #ffb1d9;
+  vertical-align: -3px;
+}
+.dest-icon svg {
+  width: 18px;
+  height: 18px;
+}
+.destination .dest-icon {
+  margin-right: 8px;
+}
+.dest-listbox-wrap {
+  margin-bottom: 12px;
+}
+.dest-listbox-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: #e9d8f5;
+}
+.dest-listbox {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.dest-option {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.dest-option:hover {
+  background: #ffffff0d;
+}
+.dest-option.selected {
+  border-color: #ff55ab;
+  background: #ff55ab1f;
+}
+.dest-option small {
+  margin-left: auto;
+  color: #e9d8f5;
 }
 .batch-source {
   padding: 13px 16px;

@@ -196,6 +196,35 @@ test("workspace CRUD is durable, validates URLs, rejects stale writes and isolat
     text: "Synthetic content",
   });
   assert.equal(r.status, 200);
+  // A draft copied from a Buffer post keeps its source reference and
+  // contentRef, so the prepare dialog can re-show the source media.
+  r = await call("PUT", "/api/workspace/drafts/from-buffer", {
+    revision: 1,
+    title: "Buffer copy",
+    text: "Buffer caption",
+    sourcePostId: "post-1",
+    sourceChannelId: "channel-1",
+    sourceAssetKeys: ["asset-a", "asset-b"],
+    contentRef: "buffer:post-1",
+  });
+  assert.equal(r.status, 200);
+  const fromBuffer = r.data.drafts.find((d) => d.id === "from-buffer");
+  assert.equal(fromBuffer.sourcePostId, "post-1");
+  assert.equal(fromBuffer.sourceChannelId, "channel-1");
+  assert.deepEqual(fromBuffer.sourceAssetKeys, ["asset-a", "asset-b"]);
+  assert.equal(fromBuffer.contentRef, "buffer:post-1");
+  // A source reference without its channel is rejected, like tasks.
+  assert.equal(
+    (
+      await call("PUT", "/api/workspace/drafts/bad-source", {
+        revision: 2,
+        title: "Bad source",
+        text: "Bad",
+        sourcePostId: "post-1",
+      })
+    ).status,
+    400,
+  );
   assert.equal(
     (await call("GET", "/api/workspace", undefined, B)).data.drafts.length,
     0,
@@ -213,7 +242,7 @@ test("workspace CRUD is durable, validates URLs, rejects stale writes and isolat
   assert.equal(
     (
       await call("PUT", "/api/workspace/destinations/bad", {
-        revision: 1,
+        revision: 2,
         name: "Bad",
         platform: "Other",
         url: "javascript:alert(1)",
@@ -222,14 +251,14 @@ test("workspace CRUD is durable, validates URLs, rejects stale writes and isolat
     400,
   );
   r = await call("PUT", "/api/workspace/destinations/dest", {
-    revision: 1,
+    revision: 2,
     name: "Synthetic destination",
     platform: "Reddit",
     url: "https://example.test/community",
   });
   assert.equal(r.status, 200);
   r = await call("PUT", "/api/workspace/tasks/task", {
-    revision: 2,
+    revision: 3,
     destinationId: "dest",
     destinationName: "Synthetic destination",
     destinationUrl: "https://example.test/community",
@@ -238,20 +267,20 @@ test("workspace CRUD is durable, validates URLs, rejects stale writes and isolat
   assert.equal(r.status, 200);
   r = await call("PUT", "/api/workspace/tasks/task", {
     ...r.data.tasks[0],
-    revision: 3,
+    revision: 4,
     state: "complete",
   });
   assert.equal(r.data.tasks[0].verification, "user-reported");
   assert.ok(r.data.tasks[0].completedAt);
-  r = await call("DELETE", "/api/workspace/drafts/test", { revision: 4 });
+  r = await call("DELETE", "/api/workspace/drafts/test", { revision: 5 });
   assert.equal(r.data.drafts[0].archived, true);
   r = await call("PUT", "/api/workspace/drafts/test", {
     ...r.data.drafts[0],
     archived: false,
-    revision: 5,
+    revision: 6,
   });
   assert.equal(r.data.drafts[0].archived, false);
-  assert.equal((await call("GET", "/api/workspace")).data.revision, 6);
+  assert.equal((await call("GET", "/api/workspace")).data.revision, 7);
   assert.equal(
     (await call("DELETE", "/api/workspace/drafts/test", { revision: 0 }, B))
       .status,

@@ -87,7 +87,7 @@ export const api = {
               ? state.reverse
                 ? [...posts].reverse()
                 : posts
-              : [],
+              : posts,
           syncedAt: Date.now(),
           pageInfo: { hasNextPage: false },
         },
