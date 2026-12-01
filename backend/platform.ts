@@ -2,7 +2,6 @@ import {
   PublicError,
   requestScope,
   stage,
-  endpoint,
   failure,
   requestId,
 } from "./diagnostics";
