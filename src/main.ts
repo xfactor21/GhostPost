@@ -205,8 +205,10 @@ function batchPanel() {
   );
   return `<dialog id="batch-dialog" aria-labelledby="batch-title"><div class="section-row"><div><span class="section-label">✕ SPECTRAL WORKFLOW</span><h2 id="batch-title">One post. Many destinations.</h2></div>${button("Close", "batch-close", 'aria-label="Close batch workflow"', "subtle")}</div><p class="hint">The selected platform version supplies this caption and media. Edit each destination version. No automatic publishing. Download the media, then attach it yourself at the destination.</p>${message ? `<div class="notice" role="alert">${escape(message)}</div>` : ""}<div class="batch-source"><small>BUFFER SOURCE · ${escape(batchPost.status)}</small><p>${escape((batchPost.text || "").slice(0, 450))}</p>${mediaPreview(batchPost)}</div>${dest.length ? dest.map((d) => `<div class="batch-destination"><label class="check"><input type="checkbox" data-batch-select="${escape(d.id)}" ${batchSelected.includes(d.id) ? "checked" : ""}><strong>${escape(d.name)}</strong>${badge(d.platform || "Custom")}</label><textarea data-batch-copy="${escape(d.id)}" aria-label="Adapted copy for ${escape(d.name)}" rows="4" maxlength="10000">${escape(batchText[d.id] || "")}</textarea><small>${escape(d.instructions || "Check this destination's current posting rules.")}</small><div class="actions">${button("Copy caption", "batch-copy", `data-id="${escape(d.id)}"`, "subtle")}${button(shareLaunch(d, batchText[d.id] || "").prefilled ? "Open prefilled composer ↗" : "Open posting page ↗", "batch-open", `data-id="${escape(d.id)}"`, "subtle")}${button("Share caption ↗", "batch-share", `data-id="${escape(d.id)}"`, "text-button")}</div></div>`).join("") : `<div class="empty"><h3>No destinations yet</h3><p>Add your Reddit community, personal profile, or custom posting URL in Settings.</p>${button("Add destination", "batch-settings", "", "primary")}</div>`}<div class="actions">${button("Open selected pages ↗", "batch-open-all", !dest.length ? "disabled" : "", "subtle")}${button("Save selected manual tasks", "batch-save", !dest.length || busy ? "disabled" : "", "primary")}</div><p class="hint">Supported compose intents pass text to the platform. Other sites may need manual paste. System Share can hand content to an installed app when supported. Review before publishing.</p></dialog>`;
 }
-const guide: Record<View, { title: string; detail: string; steps: string[] }> =
-  {
+const guide: Record<
+  View,
+  { title: string; detail: string; steps: string[]; tip: string }
+> = {
     today: {
       title: "Welcome to Mission Control",
       detail:
@@ -216,6 +218,7 @@ const guide: Record<View, { title: string; detail: string; steps: string[] }> =
         "Use Next post to prepare manual cross-posts.",
         "Track what you published yourself.",
       ],
+      tip: "Start with Next post — it pulls your soonest Buffer post into the prepare flow.",
     },
     queue: {
       title: "On the radar",
@@ -226,6 +229,7 @@ const guide: Record<View, { title: string; detail: string; steps: string[] }> =
         "Filter by date or channel.",
         "Prepare any post for a manual destination.",
       ],
+      tip: "Posts sharing a publish minute group into one campaign card — switch versions with the tabs.",
     },
     composer: {
       title: "Create in your own space",
@@ -235,6 +239,7 @@ const guide: Record<View, { title: string; detail: string; steps: string[] }> =
         "Adapt the draft for a destination.",
         "Copy and publish manually.",
       ],
+      tip: "Write once, then Cross-post — I'll adapt the caption for each destination.",
     },
     history: {
       title: "Every signal has a story",
@@ -245,6 +250,7 @@ const guide: Record<View, { title: string; detail: string; steps: string[] }> =
         "Review manual tasks.",
         "Mark completion only after publishing yourself.",
       ],
+      tip: "Only mark a task complete after you've actually published it yourself.",
     },
     settings: {
       title: "Connect your orbit",
@@ -254,6 +260,7 @@ const guide: Record<View, { title: string; detail: string; steps: string[] }> =
         "Add HTTPS posting URLs for each destination.",
         "Review exports, privacy and connection health.",
       ],
+      tip: "Add each destination's posting URL once — I'll open it prefilled next time.",
     },
   };
 function coachKey() {
@@ -269,7 +276,7 @@ function showCoach(force = false) {
 function coachPanel() {
   if (!coachVisible || prepare) return "";
   const g = guide[view];
-  return `<section class="coach-card" role="dialog" aria-modal="false" aria-label="Page guide"><div class="coach-top"><span class="section-label">✦ FIRST LOOK · GHOSTPOST GUIDE</span>${button("✕", "coach-dismiss", 'aria-label="Dismiss guide"', "text-button")}</div><h2>${escape(g.title)}</h2><p>${escape(g.detail)}</p><ol>${g.steps.map((x) => `<li>${escape(x)}</li>`).join("")}</ol><div class="actions">${button("Got it ✓", "coach-dismiss", "", "primary")}</div></section>`;
+  return `<section class="coach-card" role="dialog" aria-modal="false" aria-label="Page guide"><span class="coach-ghost" aria-hidden="true">${ghost}</span><div class="coach-top"><span class="section-label">✦ FIRST LOOK · GHOSTPOST GUIDE</span>${button("✕", "coach-dismiss", 'aria-label="Dismiss guide"', "text-button")}</div><h2>${escape(g.title)}</h2><p>${escape(g.detail)}</p><ol>${g.steps.map((x) => `<li>${escape(x)}</li>`).join("")}</ol><p class="coach-tip"><strong>Ghost tip:</strong> ${escape(g.tip)}</p><div class="actions">${button("Got it ✓", "coach-dismiss", "", "primary")}</div></section>`;
 }
 const escape = (value: unknown) =>
   String(value ?? "").replace(
@@ -321,7 +328,7 @@ const button = (label: string, action: string, extra = "", style = "") =>
   `<button type="button" class="${style}" data-action="${action}" ${extra}>${label}</button>`;
 const badge = (label: string, style = "") =>
   `<span class="badge ${style}">${escape(label)}</span>`;
-const ghost = `<svg viewBox="0 0 64 72" aria-hidden="true"><path d="M9 59V29C9 0 55 0 55 29v35l-12-6-11 7-11-7-12 6Z" fill="#fff8fc" stroke="#ff55ab" stroke-width="3"/><path d="m22 28 7 8m0-8-7 8m15-8 7 8m0-8-7 8" stroke="#23152d" stroke-width="4" stroke-linecap="round"/><path d="M27 46q5 4 10 0" fill="none" stroke="#23152d" stroke-width="2.5" stroke-linecap="round"/></svg>`;
+const ghost = `<svg viewBox="0 0 64 72" aria-hidden="true"><path d="M9 59V29C9 0 55 0 55 29v35l-12-6-11 7-11-7-12 6Z" fill="#fff8fc" stroke="#ff55ab" stroke-width="3"/><ellipse cx="24" cy="32" rx="6.5" ry="9" fill="#23152d"/><ellipse cx="40" cy="32" rx="6.5" ry="9" fill="#23152d"/><path d="M21.5 29.5l5 5M26.5 29.5l-5 5" stroke="#fff" stroke-width="4.5" stroke-linecap="round" opacity="0.35"/><path d="M21.5 29.5l5 5M26.5 29.5l-5 5" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M37.5 29.5l5 5M42.5 29.5l-5 5" stroke="#fff" stroke-width="4.5" stroke-linecap="round" opacity="0.35"/><path d="M37.5 29.5l5 5M42.5 29.5l-5 5" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M27 46q5 4 10 0" fill="none" stroke="#ff55ab" stroke-width="2.5" stroke-linecap="round"/></svg>`;
 const dockIcons = {
   home: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 4l8 7.5M6 10.5V20h12v-9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   next: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
@@ -394,7 +401,7 @@ async function run(action: () => Promise<void>) {
   }
 }
 const noData = (title: string, detail: string, action = "") =>
-  `<div class="empty"><span class="empty-glyph" aria-hidden="true">✕</span><h3>${title}</h3><p>${detail}</p>${action}</div>`;
+  `<div class="empty"><span class="empty-ghost" aria-hidden="true">${ghost}</span><h3>${title}</h3><p>${detail}</p>${action}</div>`;
 const readonlyNote = `<p class="hint">GhostPost reads your Buffer activity. Drafts and manual tasks are saved here. Publishing happens in Buffer or at your destination.</p>`;
 function navigation() {
   return (["today", "queue", "composer", "history", "settings"] as View[])
@@ -461,7 +468,7 @@ function todayView() {
   const drafts = active(ws.drafts).sort(
     (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0),
   );
-  return `<section class="hero panel"><div><span class="section-label">MISSION CONTROL · PLANET.X</span><h1>Your next post,<br><em>without the clutter.</em></h1><p>Connect Buffer, adapt your next post for manual destinations, and track the human last mile.</p><div class="actions">${button("✕ Next Buffer post", "next-buffer", !linked || !queue.length ? "disabled" : "", "primary")}${button("＋ Write a draft", "new", "", "subtle")}${linked ? button("View scheduled posts", "queue", "", "subtle") : button(configured ? "Connect Buffer" : "Set up Buffer", configured ? "connect" : "settings", "", "subtle")}</div></div><div class="hero-ghost" aria-hidden="true">${ghost}</div></section>
+  return `<section class="hero panel"><div><span class="section-label">MISSION CONTROL · PLANET.X</span><h1>Your next post,<br><em>without the clutter.</em></h1><p>Connect Buffer, adapt your next post for manual destinations, and track the human last mile.</p><div class="actions">${button("✕ Next Buffer post", "next-buffer", !linked || !queue.length ? "disabled" : "", "primary")}${button("＋ Write a draft", "new", "", "subtle")}${linked ? button("View scheduled posts", "queue", "", "subtle") : button(configured ? "Connect Buffer" : "Set up Buffer", configured ? "connect" : "settings", "", "subtle")}</div></div><div class="hero-ghost" aria-hidden="true"><div class="hero-sign"><span class="hero-tip">Next post's already in Buffer — I'll lay out the manual versions.</span><span class="hero-tip">One post, every destination — adapt the caption for each room.</span><span class="hero-tip">You publish, I prepare. Mark it done when it's live.</span></div>${ghost}</div></section>
   <section class="connection-strip panel" aria-label="Buffer connection"><div><strong>${linked ? (reconnect ? "Buffer needs reconnecting" : "Buffer connected") : configured ? "Connect your Buffer account" : "Buffer setup needs finishing"}</strong><p>${linked ? (lastSync ? "Updated " + escape(date(lastSync)) : "Refresh to load your channels and posts.") : configured ? "Bring your channels, scheduled posts, and history into GhostPost." : "The new deployment needs its Buffer app credentials. You can still work on your drafts."}</p></div>${button(linked ? (reconnect ? "Reconnect" : "Refresh") : configured ? "Connect Buffer" : "View setup", linked ? (reconnect ? "connect" : "sync") : configured ? "connect" : "settings", busy ? "disabled" : "", "subtle")}</section>
   <div class="home-grid"><section><div class="section-row"><h2>Recent drafts</h2>${button("All drafts", "drafts", "", "text-button")}</div>${
     drafts

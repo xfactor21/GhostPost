@@ -249,3 +249,36 @@ test("Connect action posts to the correct route then navigates to the validated 
     false,
   );
 });
+test("hero ghost carries a rotating tip sign", async () => {
+  click('[data-action="today"]');
+  assert.ok(document.querySelector(".hero-ghost svg"), "hero ghost");
+  const sign = document.querySelector(".hero-sign");
+  assert.ok(sign, "hero sign");
+  const tips = document.querySelectorAll(".hero-sign .hero-tip");
+  assert.equal(tips.length, 3);
+  for (const tip of tips)
+    assert.ok(tip.textContent.trim().length > 10, "tip text");
+});
+test("guide card shows the ghost and the current page's tip", async () => {
+  click('[data-action="coach-open"]');
+  const card = document.querySelector(".coach-card");
+  assert.ok(card, "guide card opens");
+  assert.ok(card.querySelector(".coach-ghost svg"), "guide ghost");
+  assert.match(
+    card.querySelector(".coach-tip").textContent,
+    /Next post/,
+  );
+  click('[data-action="coach-dismiss"]');
+  assert.equal(document.querySelector(".coach-card"), null);
+});
+test("empty states carry the ghost", async () => {
+  location.hash = "#queue";
+  window.dispatchEvent(new window.Event("hashchange"));
+  const search = document.querySelector("#search");
+  assert.ok(search, "queue search");
+  if (!document.querySelector(".empty"))
+    input(search, "zzz-no-such-post");
+  const empty = document.querySelector(".empty");
+  assert.ok(empty, "empty state");
+  assert.ok(empty.querySelector(".empty-ghost svg"), "empty ghost");
+});
