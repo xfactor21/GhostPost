@@ -200,14 +200,14 @@ export async function downloadMedia(
           .trim()
           .toLowerCase();
         const safeType =
-          /^(image\/(jpeg|png|gif|webp|avif)|video\/(mp4|webm|quicktime)|application\/pdf)$/.test(
+          /^(image\/(jpeg|png|gif|webp|avif)|video\/(mp4|webm|quicktime)|audio\/(mpeg|mp4|wav|ogg|x-wav)|application\/pdf)$/.test(
             contentType,
           );
         if (!safeType || (thumbnail && !contentType.startsWith("image/"))) {
           res.destroy();
           reject(
             new PublicError(
-              "Buffer returned a web page or unsupported file, rather than downloadable original media. Open the source link instead.",
+              `Buffer returned an unsupported file type (${contentType || "unknown"}), rather than downloadable original media. Open the source link instead.`,
               422,
               "MEDIA_FORMAT_UNAVAILABLE",
             ),
