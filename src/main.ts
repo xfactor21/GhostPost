@@ -718,10 +718,19 @@ async function sync(mode: "channels" | "queue" | "history", more = false) {
   }
 }
 async function refreshBuffer() {
-  await sync("channels");
-  if (!organizationId) return;
-  await sync("queue");
-  await sync("history");
+  const failures: string[] = [];
+  for (const mode of ["channels", "queue", "history"] as const) {
+    if (mode !== "channels" && !organizationId) break;
+    try {
+      await sync(mode);
+    } catch (err) {
+      failures.push(mode + ": " + errorMessage(err));
+    }
+  }
+  if (failures.length) {
+    syncError = failures.join(" ");
+    throw new Error("Buffer sync partly failed: " + failures.join(" "));
+  }
 }
 async function verifyAccount() {
   const current = await auth.getUser();
