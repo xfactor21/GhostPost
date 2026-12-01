@@ -83,6 +83,7 @@ let view: View = "today";
 let busy = false;
 let booting = true;
 let configured = false;
+let statusError = "";
 let linked = false;
 let reconnect = false;
 let connectedAt: number | null = null;
@@ -135,7 +136,7 @@ function mediaPreview(post: Post) {
     return `<div class="campaign-media-empty"><small>No media returned for this platform version.</small></div>`;
   const selected =
     mediaSelected.get(post.id) || new Set(assets.map((a) => a.key));
-  return `<section class="media-gallery" aria-label="Media for this platform version"><div class="media-grid">${assets.map((asset, index) => `<figure class="media-attachment"><label class="check"><input type="checkbox" data-media-post="${escape(post.id)}" data-media-key="${escape(asset.key)}" ${selected.has(asset.key) ? "checked" : ""}>Attachment ${index + 1}</label>${asset.mimeType.startsWith("video/") ? `<video controls preload="none" ${asset.thumbnail ? `poster="${escape(mediaPath(post.id, asset.key, true))}"` : ""} src="${escape(mediaPath(post.id, asset.key))}" aria-label="Video attachment ${index + 1}"></video>` : asset.thumbnail || asset.mimeType.startsWith("image/") ? `<img loading="lazy" src="${escape(mediaPath(post.id, asset.key, Boolean(asset.thumbnail)))}" alt="Attachment ${index + 1} preview" data-media-preview>` : "<p>Preview unavailable</p>"}<figcaption>${escape(asset.mimeType)}<div class="actions">${button("Download", "download-asset", `data-id="${escape(post.id)}" data-key="${escape(asset.key)}"`, "subtle")}${link(asset.source, "Open source")}</div></figcaption></figure>`).join("")}</div><div class="actions">${button("Download selected media", "download-selected", `data-id="${escape(post.id)}"`, "subtle")}${button("Refresh source media", "refresh-source", `data-id="${escape(post.id)}"`, "text-button")}</div><small>Downloads use media returned by Buffer. Expired files or source pages may require opening the source link. Up to 50 MB per file or ZIP; downloads do not upload or publish anything.</small></section>`;
+  return `<section class="media-gallery" aria-label="Media for this platform version"><div class="media-grid">${assets.map((asset, index) => `<figure class="media-attachment"><label class="check"><input type="checkbox" data-media-post="${escape(post.id)}" data-media-key="${escape(asset.key)}" ${selected.has(asset.key) ? "checked" : ""}>Attachment ${index + 1}</label>${asset.mimeType.startsWith("video/") ? `<video controls preload="none" ${asset.thumbnail ? `poster="${escape(mediaPath(post.id, asset.key, true))}"` : ""} src="${escape(mediaPath(post.id, asset.key))}" aria-label="Video attachment ${index + 1}"></video>` : asset.mimeType.startsWith("audio/") ? `<audio controls preload="none" src="${escape(mediaPath(post.id, asset.key))}" aria-label="Audio attachment ${index + 1}"></audio>` : asset.thumbnail || asset.mimeType.startsWith("image/") ? `<img loading="lazy" src="${escape(mediaPath(post.id, asset.key, Boolean(asset.thumbnail)))}" alt="Attachment ${index + 1} preview" data-media-preview>` : "<p>Preview unavailable</p>"}<figcaption>${escape(asset.mimeType)}<div class="actions">${button("Download", "download-asset", `data-id="${escape(post.id)}" data-key="${escape(asset.key)}"`, "subtle")}${link(asset.source, "Open source")}</div></figcaption></figure>`).join("")}</div><div class="actions">${button("Download selected media", "download-selected", `data-id="${escape(post.id)}"`, "subtle")}${button("Refresh source media", "refresh-source", `data-id="${escape(post.id)}"`, "text-button")}</div><small>Downloads use media returned by Buffer. Expired files or source pages may require opening the source link. Up to 50 MB per file or ZIP; downloads do not upload or publish anything.</small></section>`;
 }
 function visibleGroups() {
   return campaignGroups(filtered(view === "history" ? history : queue));
@@ -178,7 +179,7 @@ function campaignCard(group: Post[]) {
  </article>`;
 }
 function nextCampaignPost() {
-  const groups = campaignGroups(queue.filter((p) => p.text.trim()));
+  const groups = campaignGroups(queue.filter((p) => (p.text || "").trim()));
   return groups.sort((a, b) => postTime(a[0]) - postTime(b[0]))[0]?.[0] || null;
 }
 let batchSelected: string[] = [];
@@ -202,7 +203,7 @@ function batchPanel() {
   const dest = active(ws.destinations).filter(
     (d) => d.active !== false && url(d.url),
   );
-  return `<dialog id="batch-dialog" aria-labelledby="batch-title"><div class="section-row"><div><span class="section-label">✕ SPECTRAL WORKFLOW</span><h2 id="batch-title">One post. Many destinations.</h2></div>${button("Close", "batch-close", 'aria-label="Close batch workflow"', "subtle")}</div><p class="hint">The selected platform version supplies this caption and media. Edit each destination version. No automatic publishing. Download the media, then attach it yourself at the destination.</p>${message ? `<div class="notice" role="alert">${escape(message)}</div>` : ""}<div class="batch-source"><small>BUFFER SOURCE · ${escape(batchPost.status)}</small><p>${escape(batchPost.text.slice(0, 450))}</p>${mediaPreview(batchPost)}</div>${dest.length ? dest.map((d) => `<div class="batch-destination"><label class="check"><input type="checkbox" data-batch-select="${escape(d.id)}" ${batchSelected.includes(d.id) ? "checked" : ""}><strong>${escape(d.name)}</strong>${badge(d.platform || "Custom")}</label><textarea data-batch-copy="${escape(d.id)}" aria-label="Adapted copy for ${escape(d.name)}" rows="4" maxlength="10000">${escape(batchText[d.id] || "")}</textarea><small>${escape(d.instructions || "Check this destination's current posting rules.")}</small><div class="actions">${button("Copy caption", "batch-copy", `data-id="${escape(d.id)}"`, "subtle")}${button(shareLaunch(d, batchText[d.id] || "").prefilled ? "Open prefilled composer ↗" : "Open posting page ↗", "batch-open", `data-id="${escape(d.id)}"`, "subtle")}${button("Share caption ↗", "batch-share", `data-id="${escape(d.id)}"`, "text-button")}</div></div>`).join("") : `<div class="empty"><h3>No destinations yet</h3><p>Add your Reddit community, personal profile, or custom posting URL in Settings.</p>${button("Add destination", "batch-settings", "", "primary")}</div>`}<div class="actions">${button("Open selected pages ↗", "batch-open-all", !dest.length ? "disabled" : "", "subtle")}${button("Save selected manual tasks", "batch-save", !dest.length || busy ? "disabled" : "", "primary")}</div><p class="hint">Supported compose intents pass text to the platform. Other sites may need manual paste. System Share can hand content to an installed app when supported. Review before publishing.</p></dialog>`;
+  return `<dialog id="batch-dialog" aria-labelledby="batch-title"><div class="section-row"><div><span class="section-label">✕ SPECTRAL WORKFLOW</span><h2 id="batch-title">One post. Many destinations.</h2></div>${button("Close", "batch-close", 'aria-label="Close batch workflow"', "subtle")}</div><p class="hint">The selected platform version supplies this caption and media. Edit each destination version. No automatic publishing. Download the media, then attach it yourself at the destination.</p>${message ? `<div class="notice" role="alert">${escape(message)}</div>` : ""}<div class="batch-source"><small>BUFFER SOURCE · ${escape(batchPost.status)}</small><p>${escape((batchPost.text || "").slice(0, 450))}</p>${mediaPreview(batchPost)}</div>${dest.length ? dest.map((d) => `<div class="batch-destination"><label class="check"><input type="checkbox" data-batch-select="${escape(d.id)}" ${batchSelected.includes(d.id) ? "checked" : ""}><strong>${escape(d.name)}</strong>${badge(d.platform || "Custom")}</label><textarea data-batch-copy="${escape(d.id)}" aria-label="Adapted copy for ${escape(d.name)}" rows="4" maxlength="10000">${escape(batchText[d.id] || "")}</textarea><small>${escape(d.instructions || "Check this destination's current posting rules.")}</small><div class="actions">${button("Copy caption", "batch-copy", `data-id="${escape(d.id)}"`, "subtle")}${button(shareLaunch(d, batchText[d.id] || "").prefilled ? "Open prefilled composer ↗" : "Open posting page ↗", "batch-open", `data-id="${escape(d.id)}"`, "subtle")}${button("Share caption ↗", "batch-share", `data-id="${escape(d.id)}"`, "text-button")}</div></div>`).join("") : `<div class="empty"><h3>No destinations yet</h3><p>Add your Reddit community, personal profile, or custom posting URL in Settings.</p>${button("Add destination", "batch-settings", "", "primary")}</div>`}<div class="actions">${button("Open selected pages ↗", "batch-open-all", !dest.length ? "disabled" : "", "subtle")}${button("Save selected manual tasks", "batch-save", !dest.length || busy ? "disabled" : "", "primary")}</div><p class="hint">Supported compose intents pass text to the platform. Other sites may need manual paste. System Share can hand content to an installed app when supported. Review before publishing.</p></dialog>`;
 }
 const guide: Record<View, { title: string; detail: string; steps: string[] }> =
   {
@@ -286,16 +287,20 @@ const dateKey = (value: string | number) => {
     : `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 };
 const today = () => dateKey(Date.now());
-const date = (value?: string | number | null) =>
-  value
-    ? new Date(value).toLocaleString([], {
+const date = (value?: string | number | null) => {
+  if (!value) return "Not scheduled";
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime())
+    ? "Not scheduled"
+    : parsed.toLocaleString([], {
         dateStyle: "medium",
         timeStyle: "short",
-      })
-    : "Not scheduled";
+      });
+};
 const localInput = (value?: string) => {
   if (!value) return "";
   const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
   return `${dateKey(value)}T${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
 const url = (value?: string) => {
@@ -311,12 +316,32 @@ const url = (value?: string) => {
 const link = (href: string | undefined, label: string) =>
   url(href)
     ? `<a class="button subtle" href="${escape(url(href))}" target="_blank" rel="noopener noreferrer">${label} ↗</a>`
-    : "";
+    : `<button type="button" class="button subtle" disabled title="No link was returned for this item">${escape(label)} (no link)</button>`;
 const button = (label: string, action: string, extra = "", style = "") =>
   `<button type="button" class="${style}" data-action="${action}" ${extra}>${label}</button>`;
 const badge = (label: string, style = "") =>
   `<span class="badge ${style}">${escape(label)}</span>`;
 const ghost = `<svg viewBox="0 0 64 72" aria-hidden="true"><path d="M9 59V29C9 0 55 0 55 29v35l-12-6-11 7-11-7-12 6Z" fill="#fff8fc" stroke="#ff55ab" stroke-width="3"/><path d="m22 28 7 8m0-8-7 8m15-8 7 8m0-8-7 8" stroke="#23152d" stroke-width="4" stroke-linecap="round"/><path d="M27 46q5 4 10 0" fill="none" stroke="#23152d" stroke-width="2.5" stroke-linecap="round"/></svg>`;
+const dockIcons = {
+  home: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 4l8 7.5M6 10.5V20h12v-9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  next: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  draft: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`,
+  sync: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  guide: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><text x="12" y="16.5" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">?</text></svg>`,
+};
+const dockButton = (
+  icon: string,
+  label: string,
+  action: string,
+  extra = "",
+  style = "",
+) =>
+  button(
+    `<span class="dock-ico" aria-hidden="true">${icon}</span><span class="dock-label">${label}</span>`,
+    action,
+    extra,
+    style,
+  );
 function toast(text: string) {
   toastEl.textContent = text;
   toastEl.classList.add("visible");
@@ -332,6 +357,13 @@ function errorMessage(error: unknown) {
       data?: { error?: string };
     }
   )?.response?.data;
+  const rawMessage = error instanceof Error ? error.message : "";
+  if (
+    /failed to fetch|load failed|networkerror|network request failed/i.test(
+      rawMessage,
+    )
+  )
+    return "GhostPost couldn't be reached. Check your connection and retry.";
   return (
     (data?.error
       ? data.error + (data.requestId ? " Reference: " + data.requestId : "")
@@ -344,7 +376,10 @@ function errorMessage(error: unknown) {
   );
 }
 async function run(action: () => Promise<void>) {
-  if (busy) return;
+  if (busy) {
+    toast("Working… please wait.");
+    return;
+  }
   busy = true;
   message = "";
   render();
@@ -395,7 +430,7 @@ function timeline() {
         new Date(b.sentAt || b.dueAt || b.createdAt).getTime(),
     )
     .slice(0, 12);
-  return `<aside class="timeline" aria-label="Publishing timeline"><div class="section-label">YOUR PUBLISHING RHYTHM</div><h2>On the radar<span class="cyan">.</span></h2><p class="muted">${now.toLocaleDateString([], { month: "long", year: "numeric" })}</p><div class="days">${days}</div><label class="compact">Jump to date<input type="date" id="day-picker" value="${selectedDay}"></label>${selectedDay ? button("Clear date", "clear-day", "", "text-button") : ""}<div class="section-row"><h3>Activity</h3><small>${selectedDay ? escape(selectedDay) : "Loaded records"}</small></div><div class="timeline-items">${posts.length ? posts.map((post) => `<button class="timeline-item" data-action="prepare-post" data-id="${escape(post.id)}"><span class="dot ${post.status === "error" ? "danger" : ""}"></span><span><small>${escape(date(post.sentAt || post.dueAt))}</small><strong>${escape(post.text.slice(0, 65) || "Media post")}</strong><small>${escape(channels.find((ch) => ch.id === post.channelId)?.name || post.channelId)} · ${escape(post.status)}</small></span></button>`).join("") : `<div class="quiet">No activity loaded for this date. Refresh Buffer to see available records.</div>`}</div></aside>`;
+  return `<aside class="timeline" aria-label="Publishing timeline"><div class="section-label">YOUR PUBLISHING RHYTHM</div><h2>On the radar<span class="cyan">.</span></h2><p class="muted">${now.toLocaleDateString([], { month: "long", year: "numeric" })}</p><div class="days">${days}</div><label class="compact">Jump to date<input type="date" id="day-picker" value="${selectedDay}"></label>${selectedDay ? button("Clear date", "clear-day", "", "text-button") : ""}<div class="section-row"><h3>Activity</h3><small>${selectedDay ? escape(selectedDay) : "Loaded records"}</small></div><div class="timeline-items">${posts.length ? posts.map((post) => `<button class="timeline-item" data-action="prepare-post" data-id="${escape(post.id)}"><span class="dot ${post.status === "error" ? "danger" : ""}"></span><span><small>${escape(date(post.sentAt || post.dueAt))}</small><strong>${escape((post.text || "").slice(0, 65) || "Media post")}</strong><small>${escape(channels.find((ch) => ch.id === post.channelId)?.name || post.channelId)} · ${escape(post.status)}</small></span></button>`).join("") : `<div class="quiet">No activity loaded for this date. Refresh Buffer to see available records.</div>`}</div></aside>`;
 }
 function filters(includeStatus = true) {
   return `<div class="filters"><label><span class="sr-only">Search content</span><input id="search" type="search" placeholder="Search loaded content…" value="${escape(search)}"></label><label><span class="sr-only">Filter channel</span><select id="channel-filter"><option value="">All channels</option>${channels.map((ch) => `<option value="${escape(ch.id)}" ${ch.id === channelFilter ? "selected" : ""}>${escape(ch.name)}</option>`).join("")}</select></label>${includeStatus ? `<label><span class="sr-only">Filter status</span><select id="status-filter"><option value="">All statuses</option>${["scheduled", "sending", "needs_approval", "draft", "sent", "error"].map((status) => `<option ${statusFilter === status ? "selected" : ""}>${status}</option>`).join("")}</select></label>` : ""}${selectedDay ? badge(selectedDay) : ""}</div>`;
@@ -403,7 +438,8 @@ function filters(includeStatus = true) {
 function filtered(posts: Post[]) {
   return posts.filter(
     (post) =>
-      (!search || post.text.toLowerCase().includes(search.toLowerCase())) &&
+      (!search ||
+        (post.text || "").toLowerCase().includes(search.toLowerCase())) &&
       (!channelFilter || post.channelId === channelFilter) &&
       (!statusFilter || post.status === statusFilter) &&
       (!selectedDay ||
@@ -464,6 +500,27 @@ function field(
 ) {
   return `<label>${label}<input type="${type}" name="${name}" value="${escape(value)}" ${extra}></label>`;
 }
+const destinationPlatforms = [
+  "Reddit",
+  "Threads",
+  "Bluesky",
+  "X",
+  "TikTok",
+  "Instagram",
+  "Facebook",
+  "YouTube Shorts",
+  "Custom",
+];
+const platformOptions = (current: string) =>
+  [
+    ...destinationPlatforms,
+    ...(destinationPlatforms.includes(current) || !current ? [] : [current]),
+  ]
+    .map(
+      (p) =>
+        `<option ${p === current ? "selected" : ""}>${escape(p)}</option>`,
+    )
+    .join("");
 function composerView() {
   return `<div class="view-title"><div class="section-label">THOUGHT → DRAFT → DESTINATION</div><h1>Your drafts<span class="cyan">.</span></h1><p>Save a GhostPost draft, then adapt it for a manual destination.</p></div><form id="composer-form" class="panel"><div class="section-row"><h2>${editor.id ? "Edit draft" : "New draft"}</h2>${badge(dirty ? "Unsaved changes" : editor.id ? "Saved draft" : "Draft-first")}</div>${field("Draft title", "title", editor.title, 'required maxlength="120"')}<label>Content<textarea name="text" rows="8" required maxlength="10000" placeholder="What do you want to put out into the world?">${escape(editor.text)}</textarea></label><div class="section-row"><small id="char-count">${editor.text?.length || 0} / 10,000 characters</small><small>${user ? "Private draft · not published" : "Sign in to save this draft"}</small></div><details class="draft-options"><summary>Platform, campaign & reminder</summary><div class="form-grid"><label>Platform<select name="platform">${["general", "linkedin", "facebook", "reddit", "instagram", "threads", "bluesky", "twitter", "other"].map((p) => `<option ${editor.platform === p ? "selected" : ""}>${p}</option>`).join("")}</select></label>${field("Campaign / tags", "campaign", editor.campaign, 'maxlength="80"')}${field("Planning date (reminder only)", "plannedAt", localInput(editor.plannedAt), "", "datetime-local")}</div><p class="hint">Planning dates do not schedule publishing. Platform limits and media requirements must be checked at the destination.</p></details><div class="actions"><button class="primary" ${!user || busy ? "disabled" : ""}>${busy ? "Saving…" : "Save draft"}</button>${button("Copy text", "copy-editor", "", "subtle")}${button("New draft", "new", "", "text-button")}</div>${!user ? '<p class="hint">Sign in to save account-owned drafts.</p>' : ""}</form><details class="panel preview"><summary>Preview your draft</summary><p id="content-preview" class="post-text">${escape(editor.text || "Your words will appear here.")}</p></details><div class="section-row"><h2>Draft library</h2>${badge(active(ws.drafts).length + " drafts")}</div><label><span class="sr-only">Search drafts</span><input id="draft-search" type="search" placeholder="Search drafts by title, text or campaign…" value="${escape(search)}"></label>${
     active(ws.drafts)
@@ -509,6 +566,8 @@ function historyView() {
   }`;
 }
 function bufferSetup() {
+  if (statusError)
+    return `<div class="setup-notice" role="status"><h3>Couldn’t check the Buffer setup</h3><p>GhostPost couldn’t verify its Buffer configuration just now — this is usually a brief connection problem, not missing credentials. ${escape(statusError)}</p><div class="actions">${button("Check setup again", "check-setup", busy ? "disabled" : "", "subtle")}</div></div>`;
   return `<div class="setup-notice" role="status"><h3>Finish connecting this deployment</h3><p>GhostPost is live, but the Buffer app credentials have not been added to Vercel yet. The deployment owner needs to finish these steps once.</p><ol><li>Add <code>BUFFER_CLIENT_ID</code> and <code>BUFFER_CLIENT_SECRET</code> as sensitive Production environment variables in <a href="https://vercel.com/xfactor21s-projects/ghostpost/settings/environment-variables" target="_blank" rel="noopener noreferrer">Vercel settings ↗</a>.</li><li>Add this redirect URL to the existing Buffer developer app:<code class="callback-url">https://ghostpost.planet-x.co/api/auth/buffer/callback</code>${button("Copy redirect URL", "copy-callback", "", "text-button")}</li><li>Redeploy GhostPost, then choose Connect Buffer.</li></ol><small>Use the existing client credentials. Keep them out of drafts, exports, and chat.</small></div>`;
 }
 function settingsView() {
@@ -525,7 +584,7 @@ function settingsView() {
     )
     .join(
       "",
-    )}<form id="destination-form"><h3>${destinationEditor.id ? "Edit destination" : "Add a destination"}</h3><div class="form-grid">${field("Destination name", "name", destinationEditor.name, 'required maxlength="100"')}${field("Platform", "platform", destinationEditor.platform, 'required maxlength="40"')}</div>${field("Destination URL", "url", destinationEditor.url, 'required maxlength="2048" placeholder="https://www.reddit.com/r/yourcommunity/"', "url")}${field("Preferred content format", "format", destinationEditor.format, 'maxlength="120"')}<label>Posting instructions<textarea name="instructions" rows="2" maxlength="2000">${escape(destinationEditor.instructions)}</textarea></label><label>Notes<textarea name="notes" rows="2" maxlength="2000">${escape(destinationEditor.notes)}</textarea></label><label class="check"><input type="checkbox" name="active" ${destinationEditor.active !== false ? "checked" : ""}> Active destination</label><div class="actions"><button class="primary" ${busy || !user ? "disabled" : ""}>Save destination</button>${button("Clear form", "new-destination", "", "text-button")}</div></form></section><section class="panel"><h2>Data & security</h2><p>Buffer credentials stay encrypted on the server. GhostPost data is scoped to your signed-in account. Disconnect clears stored credentials; revoke the grant in Buffer settings to remove upstream authorization.</p><p class="hint">This alpha supports up to 100 records per collection and 220 KB per workspace. Export includes your drafts, destinations and manual records, without credentials.</p><div class="actions">${button("Export workspace JSON", "export", !user ? "disabled" : "", "subtle")}${button("Import workspace JSON", "import", !user || busy ? "disabled" : "", "subtle")}${button("Reload workspace", "reload-workspace", !user || busy ? "disabled" : "", "subtle")}<a class="button subtle" href="/privacy" target="_blank" rel="noopener noreferrer">Privacy policy ↗</a></div><h3>Recoverable archive</h3>${archived.map(({ kind, item }) => `<div class="archive-row"><span>${escape(item.title || item.name || item.destinationName)} <small>(${kind})</small></span>${button("Restore", "restore", `data-kind="${kind}" data-id="${escape(item.id)}"`, "text-button")}</div>`).join("") || '<p class="quiet">Archive is empty.</p>'}</section>`;
+    )}<form id="destination-form"><h3>${destinationEditor.id ? "Edit destination" : "Add a destination"}</h3><div class="form-grid">${field("Destination name", "name", destinationEditor.name, 'required maxlength="100"')}<label>Platform<select name="platform" required>${platformOptions(destinationEditor.platform || "")}</select></label></div>${field("Destination URL", "url", destinationEditor.url, 'required maxlength="2048" placeholder="https://www.reddit.com/r/yourcommunity/"', "url")}${field("Preferred content format", "format", destinationEditor.format, 'maxlength="120"')}<label>Posting instructions<textarea name="instructions" rows="2" maxlength="2000">${escape(destinationEditor.instructions)}</textarea></label><label>Notes<textarea name="notes" rows="2" maxlength="2000">${escape(destinationEditor.notes)}</textarea></label><label class="check"><input type="checkbox" name="active" ${destinationEditor.active !== false ? "checked" : ""}> Active destination</label><div class="actions"><button class="primary" ${busy || !user ? "disabled" : ""}>Save destination</button>${button("Clear form", "new-destination", "", "text-button")}</div></form></section><section class="panel"><h2>Data & security</h2><p>Buffer credentials stay encrypted on the server. GhostPost data is scoped to your signed-in account. Disconnect clears stored credentials; revoke the grant in Buffer settings to remove upstream authorization.</p><p class="hint">This alpha supports up to 100 records per collection and 220 KB per workspace. Export includes your drafts, destinations and manual records, without credentials.</p><div class="actions">${button("Export workspace JSON", "export", !user ? "disabled" : "", "subtle")}${button("Import workspace JSON", "import", !user || busy ? "disabled" : "", "subtle")}${button("Reload workspace", "reload-workspace", !user || busy ? "disabled" : "", "subtle")}<a class="button subtle" href="/privacy" target="_blank" rel="noopener noreferrer">Privacy policy ↗</a></div><h3>Recoverable archive</h3>${archived.map(({ kind, item }) => `<div class="archive-row"><span>${escape(item.title || item.name || item.destinationName)} <small>(${kind})</small></span>${button("Restore", "restore", `data-kind="${kind}" data-id="${escape(item.id)}"`, "text-button")}</div>`).join("") || '<p class="quiet">Archive is empty.</p>'}</section>`;
 }
 function preparePanel() {
   if (!prepare) return "";
@@ -549,17 +608,17 @@ function insightsPanel() {
     (t) => t.state === "complete",
   ).length;
   const next = nextCampaignPost();
-  return `<aside class="insights" aria-label="Mission intelligence"><span class="section-label">✦ LIVE INTELLIGENCE</span><h2>Signal check<span class="cyan">.</span></h2><div class="health"><span class="dot ${linked && !reconnect ? "healthy" : "danger"}"></span><strong>${linked && !reconnect ? "Buffer linked" : reconnect ? "Reconnect needed" : "Buffer offline"}</strong><small>${lastSync ? "Last sync " + escape(date(lastSync)) : "No verified sync yet"}</small></div><div class="metric-grid"><div><strong>${channels.length}</strong><span>Channels loaded</span></div><div><strong>${queue.length}</strong><span>Queue loaded</span></div><div><strong>${pending}</strong><span>Manual pending</span></div><div><strong>${completed}</strong><span>User-completed</span></div></div><div class="panel inset"><h3>Next signal</h3>${next ? `<p>${escape(next.text.slice(0, 125))}</p>${button("Prepare next ↗", "next-buffer", "", "primary")}` : `<p>${linked ? "Refresh your queue to find the next post." : "Connect Buffer to activate your publishing radar."}</p>`}</div><div class="footnote"><span class="dot"></span><p>Real Buffer data only. Manual completions are user-reported.</p></div></aside>`;
+  return `<aside class="insights" aria-label="Mission intelligence"><span class="section-label">✦ LIVE INTELLIGENCE</span><h2>Signal check<span class="cyan">.</span></h2><div class="health"><span class="dot ${linked && !reconnect ? "healthy" : "danger"}"></span><strong>${linked && !reconnect ? "Buffer linked" : reconnect ? "Reconnect needed" : "Buffer offline"}</strong><small>${lastSync ? "Last sync " + escape(date(lastSync)) : "No verified sync yet"}</small></div><div class="metric-grid"><div><strong>${channels.length}</strong><span>Channels loaded</span></div><div><strong>${queue.length}</strong><span>Queue loaded</span></div><div><strong>${pending}</strong><span>Manual pending</span></div><div><strong>${completed}</strong><span>User-completed</span></div></div><div class="panel inset"><h3>Next signal</h3>${next ? `<p>${escape((next.text || "").slice(0, 125))}</p>${button("Prepare next ↗", "next-buffer", "", "primary")}` : `<p>${linked ? "Refresh your queue to find the next post." : "Connect Buffer to activate your publishing radar."}</p>`}</div><div class="footnote"><span class="dot"></span><p>Real Buffer data only. Manual completions are user-reported.</p></div></aside>`;
 }
 function dock() {
-  return `<div class="smart-dock" role="toolbar" aria-label="Quick actions">${button("⌂ Home", "today")}${button("✕ Next post", "next-buffer", !linked || !queue.length ? "disabled" : "", "dock-primary")}${button("＋ Draft", "new")}${button("↻ Sync", "sync", !linked || busy ? "disabled" : "")}${button("? Guide", "coach-open")}</div>`;
+  return `<div class="smart-dock" role="toolbar" aria-label="Quick actions">${dockButton(dockIcons.home, "Home", "today", 'aria-label="Go home"')}${dockButton(dockIcons.next, "Next post", "next-buffer", (!linked || !queue.length ? "disabled " : "") + 'aria-label="Prepare next Buffer post"', "dock-primary")}${dockButton(dockIcons.draft, "Draft", "new", 'aria-label="Write a draft"')}${dockButton(dockIcons.sync, "Sync", "sync", (!linked || busy ? "disabled " : "") + 'aria-label="Sync Buffer"')}${dockButton(dockIcons.guide, "Guide", "coach-open", 'aria-label="Open guide"')}</div>`;
 }
 function render() {
   if (booting) return;
   const focus = document.activeElement as HTMLInputElement | null;
   const focusId = focus?.id;
   const selection = focus?.selectionStart;
-  app.innerHTML = `<header class="topbar"><a href="#today" class="wordmark"><span class="brand-ghost">${ghost}</span><span>Ghost<span class="pink">Post</span><small>by planet.X <b>✕</b> <i>v0.4.0 · alpha</i></small></span></a><nav aria-label="Workspace">${navigation()}</nav><div class="account">${badge(linked ? "Buffer connected" : configured ? "Buffer not connected" : "Buffer setup needed", linked ? "good" : "")}${button(user ? user.name?.split(" ")[0] || "Account" : "Sign in", user ? "account" : "signin", busy ? "disabled" : "", "subtle")}</div></header>${!user ? `<div class="signin-banner"><span><strong>Your publishing flow starts here.</strong> Sign in for private drafts, destinations and Buffer activity.</span>${button("Sign in to GhostPost", "signin", busy ? "disabled" : "", "primary")}</div>` : ""}${message ? `<div class="alert" role="alert"><span>${escape(message)}</span>${button("Dismiss", "dismiss", "", "text-button")}</div>` : ""}${!navigator.onLine ? '<div class="alert">You’re offline. Keep this page open to preserve unsaved text. Saving and Buffer sync need a connection.</div>' : ""}<div class="workspace">${timeline()}<main id="main" tabindex="-1">${{ today: todayView, queue: queueView, composer: composerView, history: historyView, settings: settingsView }[view]()}</main>${insightsPanel()}</div>${dock()}${preparePanel()}${batchPanel()}${coachPanel()}`;
+  app.innerHTML = `<header class="topbar"><a href="#today" class="wordmark"><span class="brand-ghost">${ghost}</span><span>Ghost<span class="pink">Post</span><small>by planet.X <b>✕</b> <i>v0.4.0 · alpha</i></small></span></a><nav aria-label="Workspace">${navigation()}</nav><div class="account">${badge(linked ? "Buffer connected" : configured ? "Buffer not connected" : "Buffer setup needed", linked ? "good" : "")}${button(user ? escape(user.name?.split(" ")[0] || "Account") : "Sign in", user ? "account" : "signin", busy ? "disabled" : "", "subtle")}</div></header>${!user ? `<div class="signin-banner"><span><strong>Your publishing flow starts here.</strong> Sign in for private drafts, destinations and Buffer activity.</span>${button("Sign in to GhostPost", "signin", busy ? "disabled" : "", "primary")}</div>` : ""}${message ? `<div class="alert" role="alert"><span>${escape(message)}</span>${button("Dismiss", "dismiss", "", "text-button")}</div>` : ""}${!navigator.onLine ? '<div class="alert">You’re offline. Keep this page open to preserve unsaved text. Saving and Buffer sync need a connection.</div>' : ""}<div class="workspace">${timeline()}<main id="main" tabindex="-1">${{ today: todayView, queue: queueView, composer: composerView, history: historyView, settings: settingsView }[view]()}</main>${insightsPanel()}</div>${dock()}${preparePanel()}${batchPanel()}${coachPanel()}`;
   if (
     focusId &&
     [
@@ -916,6 +975,10 @@ app.addEventListener("click", (event) => {
     return;
   }
   if (action === "coach-open") {
+    if (prepare || batchPost) {
+      toast("Close the task editor to see the guide.");
+      return;
+    }
     showCoach(true);
     render();
     return;
@@ -1160,13 +1223,23 @@ app.addEventListener("click", (event) => {
   }
   if (action === "edit-draft") {
     if (dirty && !confirm("Discard unsaved draft changes?")) return;
-    editor = { ...ws.drafts.find((d) => d.id === id)! };
+    const found = ws.drafts.find((d) => d.id === id);
+    if (!found) {
+      toast("That record is no longer available. Reload your workspace.");
+      return;
+    }
+    editor = { ...found };
     dirty = false;
     navigate("composer");
     return;
   }
   if (action === "edit-destination") {
-    destinationEditor = { ...ws.destinations.find((d) => d.id === id)! };
+    const found = ws.destinations.find((d) => d.id === id);
+    if (!found) {
+      toast("That record is no longer available. Reload your workspace.");
+      return;
+    }
+    destinationEditor = { ...found };
     render();
     document
       .getElementById("destination-form")
@@ -1196,11 +1269,21 @@ app.addEventListener("click", (event) => {
     return;
   }
   if (action === "prepare-draft") {
-    openPrepare(ws.drafts.find((d) => d.id === id)!, "draft:" + id);
+    const found = ws.drafts.find((d) => d.id === id);
+    if (!found) {
+      toast("That record is no longer available. Reload your workspace.");
+      return;
+    }
+    openPrepare(found, "draft:" + id);
     return;
   }
   if (action === "open-task") {
-    prepare = { ...ws.tasks.find((t) => t.id === id)! };
+    const found = ws.tasks.find((t) => t.id === id);
+    if (!found) {
+      toast("That record is no longer available. Reload your workspace.");
+      return;
+    }
+    prepare = { ...found };
     taskSourcePost = null;
     render();
     if (prepare.sourcePostId)
@@ -1250,7 +1333,12 @@ app.addEventListener("click", (event) => {
       return;
     }
     if (action === "check-setup") {
-      configured = (await api.get("/api/buffer/status")).data.configured;
+      const status = (await api.get("/api/buffer/status")).data;
+      configured = status.configured;
+      statusError =
+        status.databaseReady === false
+          ? "GhostPost could not reach its database."
+          : "";
       toast(
         configured
           ? "Buffer is ready. You can connect now."
@@ -1302,6 +1390,10 @@ app.addEventListener("click", (event) => {
       organizationId = "";
       queueLoaded = false;
       historyLoaded = false;
+      search = "";
+      statusFilter = "";
+      channelFilter = "";
+      selectedDay = "";
       selectedCampaignVersion.clear();
       mediaSelected.clear();
       toast("Buffer disconnected. Stored credentials removed.");
@@ -1335,6 +1427,10 @@ app.addEventListener("click", (event) => {
       connectedAt = null;
       syncError = "";
       message = "";
+      search = "";
+      statusFilter = "";
+      channelFilter = "";
+      selectedDay = "";
       queueCursor = "";
       historyCursor = "";
       navigate("today");
@@ -1344,16 +1440,12 @@ app.addEventListener("click", (event) => {
       await sync("queue", action === "more-queue");
     if (action === "sync-history" || action === "more-history")
       await sync("history", action === "more-history");
-    if (action === "save") {
-      if (
-        document
-          .querySelector<HTMLFormElement>("#composer-form")
-          ?.reportValidity()
-      )
-        await saveDraft();
-    }
     if (action === "duplicate") {
-      const original = ws.drafts.find((d) => d.id === id)!;
+      const original = ws.drafts.find((d) => d.id === id);
+      if (!original)
+        throw new Error(
+          "This record is no longer available. Reload your workspace.",
+        );
       await save("drafts", {
         ...original,
         id: "",
@@ -1374,8 +1466,13 @@ app.addEventListener("click", (event) => {
       toast("Archived. Restore it in Settings.");
     }
     if (action === "restore") {
+      const record = ws[kind].find((item) => item.id === id);
+      if (!record)
+        throw new Error(
+          "This record is no longer available. Reload your workspace.",
+        );
       await save(kind, {
-        ...ws[kind].find((item) => item.id === id)!,
+        ...record,
         archived: false,
       });
       toast("Record restored.");
@@ -1427,7 +1524,15 @@ app.addEventListener("click", (event) => {
       if (!file) return;
       if (file.size > 240000)
         throw new Error("Choose a workspace export smaller than 240 KB.");
-      const exported = JSON.parse(await file.text());
+      let exported: {
+        application?: unknown;
+        workspace?: Record<string, unknown>;
+      };
+      try {
+        exported = JSON.parse(await file.text());
+      } catch {
+        throw new Error("That file isn't valid GhostPost JSON.");
+      }
       if (exported.application !== "GhostPost" || !exported.workspace)
         throw new Error("Choose a GhostPost workspace export.");
       const source = exported.workspace;
@@ -1494,7 +1599,7 @@ window.addEventListener("hashchange", () => {
   render();
 });
 window.addEventListener("beforeunload", (event) => {
-  if (dirty) {
+  if (dirty || batchDirty || prepare) {
     event.preventDefault();
     event.returnValue = "";
   }
@@ -1505,13 +1610,6 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("online", render);
 window.addEventListener("offline", render);
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && prepare) {
-    event.preventDefault();
-    if (confirm("Close this task editor? Unsaved changes will be discarded.")) {
-      prepare = null;
-      render();
-    }
-  }
   if (
     (event.ctrlKey || event.metaKey) &&
     event.key === "s" &&
@@ -1536,29 +1634,46 @@ async function init() {
   if (bufferCallback) historyReplace();
   try {
     user = await auth.getUser();
-    configured = (await api.get("/api/buffer/status")).data.configured;
-    if (callback) {
-      if (!user)
-        message =
-          "Your GhostPost session expired. Sign in, then start Connect Buffer again.";
-      else if (!callback.state || (!callback.code && !callback.error))
-        message =
-          "Buffer authorization was incomplete. Start Connect Buffer again.";
-      else {
-        try {
-          const result = (await api.post("/api/buffer/finish", callback)).data;
-          message = result.message;
-        } catch (err) {
-          message = errorMessage(err);
-        }
-      }
-    }
-    if (user) {
-      await loadWorkspace();
-      await loadConnection();
-    }
   } catch (err) {
     message = errorMessage(err);
+  }
+  try {
+    const status = (await api.get("/api/buffer/status")).data;
+    configured = status.configured;
+    statusError =
+      status.databaseReady === false
+        ? "GhostPost could not reach its database."
+        : "";
+  } catch (err) {
+    statusError = errorMessage(err);
+  }
+  if (callback) {
+    if (!user)
+      message =
+        "Your GhostPost session expired. Sign in, then start Connect Buffer again.";
+    else if (!callback.state || (!callback.code && !callback.error))
+      message =
+        "Buffer authorization was incomplete. Start Connect Buffer again.";
+    else {
+      try {
+        const result = (await api.post("/api/buffer/finish", callback)).data;
+        message = result.message;
+      } catch (err) {
+        message = errorMessage(err);
+      }
+    }
+  }
+  if (user) {
+    try {
+      await loadWorkspace();
+    } catch (err) {
+      message = errorMessage(err);
+    }
+    try {
+      await loadConnection();
+    } catch (err) {
+      syncError = errorMessage(err);
+    }
   }
   view = ["today", "queue", "composer", "history", "settings"].includes(
     location.hash.slice(1),

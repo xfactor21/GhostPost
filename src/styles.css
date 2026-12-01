@@ -1798,3 +1798,38 @@ details[open] > summary {
 dialog .media-grid {
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
 }
+
+/* Dock icons (see dock() in src/main.ts): real inline SVGs replace the old
+   text glyphs (⌂ ✕ ＋ ↻ ?), which read as failed icons on some fonts. */
+.smart-dock button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.smart-dock .dock-ico {
+  display: inline-flex;
+  flex: none;
+}
+.smart-dock .dock-ico svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+@media (max-width: 660px) {
+  .smart-dock {
+    max-width: calc(100% - 24px);
+    overflow: hidden;
+  }
+  .smart-dock button {
+    padding: 10px 12px;
+  }
+  .smart-dock .dock-label {
+    display: none;
+  }
+  /* Keep the timeline activity list on phones: earlier 960px/660px rules
+     hide it, leaving only a date picker. Show it compactly instead. */
+  .timeline .timeline-items,
+  .timeline > .section-row {
+    display: block;
+  }
+}
