@@ -190,10 +190,18 @@ function nextCampaignPost() {
 }
 let batchSelected: string[] = [];
 let batchText: Record<string, string> = {};
+// In-memory only, per batch-dialog open: which destinations had their caption
+// copied, and which opens the browser blocked. There is no persisted
+// `completed` map on any record; a persistent copied-flag would need a new
+// task field in validated() — a small backend addition, not built here.
+let copiedDestinations = new Set<string>();
+let blockedDestinations: { id: string; name: string; url: string }[] = [];
 function startBatch(post: Post) {
   batchPost = post;
   batchDirty = false;
   batchSourceId = post.id;
+  copiedDestinations = new Set();
+  blockedDestinations = [];
   const dest = active(ws.destinations).filter(
     (d) => d.active !== false && url(d.url),
   );
@@ -232,14 +240,47 @@ function advanceBulkPrepare() {
 function finishBatchDialog() {
   batchPost = null;
   batchDirty = false;
+  copiedDestinations = new Set();
+  blockedDestinations = [];
   if (bulkPrepareTotal > 0) advanceBulkPrepare();
+}
+// Absolute public URL of the first selected image on a post, for Pinterest's
+// pin intent (its `media` param). Images only — Pinterest cannot take audio,
+// and a video pin is a different flow. Returns "" when there is no selected
+// image or no origin (e.g. tests), in which case shareLaunch omits `media`.
+// NOTE: the proxy route is auth-gated (requireAuth, Cache-Control: private,
+// no-store), so Pinterest's server-side fetch will very likely fail and the
+// image will need picking manually — live check still owed.
+function firstImageMediaUrl(post: Post | null) {
+  if (!post?.assets?.length) return "";
+  const selected =
+    mediaSelected.get(post.id) || new Set(post.assets.map((a) => a.key));
+  const asset = post.assets.find(
+    (a) => selected.has(a.key) && a.mimeType.startsWith("image/"),
+  );
+  if (!asset) return "";
+  const origin = location.origin || "";
+  return origin ? origin + mediaPath(post.id, asset.key) : "";
+}
+// shareLaunch throws on an invalid/non-HTTPS URL. The prepare dialog renders
+// from user-entered data, so guard it there instead of crashing render().
+function launchFor(
+  destination: { url?: string; platform?: string },
+  caption: string,
+  mediaUrl = "",
+) {
+  try {
+    return shareLaunch(destination, caption, mediaUrl);
+  } catch {
+    return null;
+  }
 }
 function batchPanel() {
   if (!batchPost) return "";
   const dest = active(ws.destinations).filter(
     (d) => d.active !== false && url(d.url),
   );
-  return `<dialog id="batch-dialog" aria-labelledby="batch-title"><div class="section-row"><div><span class="section-label">✕ SPECTRAL WORKFLOW</span><h2 id="batch-title">One post. Many destinations.</h2></div>${button("Close", "batch-close", 'aria-label="Close batch workflow"', "subtle")}</div><p class="hint">The selected platform version supplies this caption and media. Edit each destination version. No automatic publishing. Download the media, then attach it yourself at the destination.</p>${bulkPrepareTotal ? `<p class="hint" role="status">Bulk prepare: post ${bulkPrepareDone + 1} of ${bulkPrepareTotal}.</p>` : ""}${message ? `<div class="notice" role="alert">${escape(message)}</div>` : ""}<div class="batch-source"><small>BUFFER SOURCE · ${escape(batchPost.status)}</small><p>${escape((batchPost.text || "").slice(0, 450))}</p>${mediaPreview(batchPost)}</div>${dest.length ? dest.map((d) => `<div class="batch-destination"><label class="check"><input type="checkbox" data-batch-select="${escape(d.id)}" ${batchSelected.includes(d.id) ? "checked" : ""}><span class="dest-icon" aria-hidden="true">${destinationIcon(d.platform || "Custom")}</span><strong>${escape(d.name)}</strong>${badge(d.platform || "Custom")}</label><textarea data-batch-copy="${escape(d.id)}" aria-label="Adapted copy for ${escape(d.name)}" rows="4" maxlength="10000">${escape(batchText[d.id] || "")}</textarea><small>${escape(d.instructions || "Check this destination's current posting rules.")}</small><div class="actions">${button("Copy caption", "batch-copy", `data-id="${escape(d.id)}"`, "subtle")}${button(shareLaunch(d, batchText[d.id] || "").prefilled ? "Open prefilled composer ↗" : "Open posting page ↗", "batch-open", `data-id="${escape(d.id)}"`, "subtle")}${button("Share caption ↗", "batch-share", `data-id="${escape(d.id)}"`, "text-button")}</div></div>`).join("") : `<div class="empty"><h3>No destinations yet</h3><p>Add your Reddit community, personal profile, or custom posting URL in Settings.</p>${button("Add destination", "batch-settings", "", "primary")}</div>`}<div class="actions">${button("Open selected pages ↗", "batch-open-all", !dest.length ? "disabled" : "", "subtle")}${button("Save selected manual tasks", "batch-save", !dest.length || busy ? "disabled" : "", "primary")}</div><p class="hint">Supported compose intents pass text to the platform. Other sites may need manual paste. System Share can hand content to an installed app when supported. Review before publishing.</p></dialog>`;
+  return `<dialog id="batch-dialog" aria-labelledby="batch-title"><div class="section-row"><div><span class="section-label">✕ SPECTRAL WORKFLOW</span><h2 id="batch-title">One post. Many destinations.</h2></div>${button("Close", "batch-close", 'aria-label="Close batch workflow"', "subtle")}</div><p class="hint">The selected platform version supplies this caption and media. Edit each destination version. No automatic publishing. Download the media, then attach it yourself at the destination.</p>${bulkPrepareTotal ? `<p class="hint" role="status">Bulk prepare: post ${bulkPrepareDone + 1} of ${bulkPrepareTotal}.</p>` : ""}${message ? `<div class="notice" role="alert">${escape(message)}</div>` : ""}<div class="batch-source"><small>BUFFER SOURCE · ${escape(batchPost.status)}</small><p>${escape((batchPost.text || "").slice(0, 450))}</p>${mediaPreview(batchPost)}</div>${dest.length ? dest.map((d) => `<div class="batch-destination"><label class="check"><input type="checkbox" data-batch-select="${escape(d.id)}" ${batchSelected.includes(d.id) ? "checked" : ""}><span class="dest-icon" aria-hidden="true">${destinationIcon(d.platform || "Custom")}</span><strong>${escape(d.name)}</strong>${badge(d.platform || "Custom")}</label><textarea data-batch-copy="${escape(d.id)}" aria-label="Adapted copy for ${escape(d.name)}" rows="4" maxlength="10000">${escape(batchText[d.id] || "")}</textarea><small>${escape(d.instructions || "Check this destination's current posting rules.")}</small><div class="actions">${button("Copy caption", "batch-copy", `data-id="${escape(d.id)}"`, "subtle")}${copiedDestinations.has(d.id) ? `<span class="copied-mark" data-copied-mark="${escape(d.id)}">✓ Copied</span>` : ""}${button(shareLaunch(d, batchText[d.id] || "").prefilled ? "Open prefilled composer ↗" : "Open posting page ↗", "batch-open", `data-id="${escape(d.id)}"`, "subtle")}${button("Share caption ↗", "batch-share", `data-id="${escape(d.id)}"`, "text-button")}</div></div>`).join("") : `<div class="empty"><h3>No destinations yet</h3><p>Add your Reddit community, personal profile, or custom posting URL in Settings.</p>${button("Add destination", "batch-settings", "", "primary")}</div>`}${blockedDestinations.length ? `<div class="notice" role="alert"><strong>${blockedDestinations.length} tab${blockedDestinations.length === 1 ? "" : "s"} blocked.</strong><p>Allow pop-ups for ghostpost.planet-x.co, or open each destination below.</p><div class="actions">${blockedDestinations.map((b) => link(b.url, escape(b.name))).join("")}</div></div>` : ""}<div class="actions">${button("Open selected pages ↗", "batch-open-all", !dest.length ? "disabled" : "", "subtle")}${button("Copy all captions", "batch-copy-all", !dest.length ? "disabled" : "", "subtle")}${button("Save selected manual tasks", "batch-save", !dest.length || busy ? "disabled" : "", "primary")}</div><p class="hint">Opening a destination copies its caption first — paste it in the composer. Supported compose intents pass text to the platform; other sites need manual paste. System Share can hand content to an installed app when supported. Review before publishing.</p></dialog>`;
 }
 const guide: Record<
   View,
@@ -739,6 +780,17 @@ function settingsView() {
 function preparePanel() {
   if (!prepare) return "";
   const dest = ws.destinations.find((d) => d.id === prepare!.destinationId);
+  // Same prefill as the batch dialog: the stored URL goes through
+  // shareLaunch, so a Reddit/Threads/Pinterest destination opens prefilled
+  // here too instead of as a bare link.
+  const launchUrl = dest?.url || prepare.destinationUrl;
+  const launch = launchUrl
+    ? launchFor(
+        { url: launchUrl },
+        prepare.text || "",
+        firstImageMediaUrl(taskSourcePost),
+      )
+    : null;
   return `<dialog open id="manual-dialog" aria-labelledby="manual-title"><div class="section-row"><div><span class="section-label">THE HUMAN LAST MILE</span><h2 id="manual-title">Prepare a cross-post</h2></div>${button("Close", "close-prepare", 'aria-label="Close manual cross-post"', "subtle")}</div><p class="hint">1. Review → 2. Copy → 3. Open destination → 4. Publish manually → 5. Return and mark complete.</p>${message ? `<div class="notice" role="alert">${escape(message)}</div>` : ""}${taskSourcePost ? mediaPreview(taskSourcePost) : prepare.sourcePostId ? '<p class="hint">Source media will load when Buffer is connected.</p>' : ""}<form id="manual-form"><div class="dest-listbox-wrap"><span class="dest-listbox-label" id="dest-listbox-label">Destination</span><div class="dest-listbox" role="listbox" aria-labelledby="dest-listbox-label" tabindex="0">${ws.destinations
     .filter(
       (d) =>
@@ -750,7 +802,7 @@ function preparePanel() {
     )
     .join(
       "",
-    )}</div></div>${!active(ws.destinations).length ? `<p>Add a destination in Settings first.</p>${button("Open Settings", "destinations", "", "subtle")}` : ""}${dest ? `<div class="notice"><strong>${escape(dest.format || "Destination guidance")}</strong><p>${escape(dest.instructions || "Review this destination’s current posting rules before publishing.")}</p><small>${escape(dest.notes)}</small></div>` : ""}<label>Destination-specific copy<textarea name="text" rows="7" required maxlength="10000">${escape(prepare.text)}</textarea></label><small id="manual-count">${prepare.text?.length || 0} characters</small>${field("Published URL (optional)", "resultUrl", prepare.resultUrl, 'maxlength="2048"', "url")}<label>Completion notes<textarea name="notes" rows="2" maxlength="2000">${escape(prepare.notes)}</textarea></label><div class="actions">${button("Copy caption", "copy-task", "", "subtle")}${link(dest?.url || prepare.destinationUrl, "Open destination")}<button class="primary" ${busy || !user ? "disabled" : ""}>Save manual task</button></div>${prepare.id ? `<div class="completion"><label class="check"><input type="checkbox" name="confirmed" id="manual-confirm"> I published this myself and want to record completion.</label>${button(prepare.state === "complete" ? "Reopen task" : "Mark complete", "complete-task", busy ? "disabled" : "", "subtle")}<p class="hint">Completion is your report, not confirmation from the social platform.</p></div>` : '<p class="hint">Save this task before recording completion.</p>'}</form></dialog><div class="modal-backdrop"></div>`;
+    )}</div></div>${!active(ws.destinations).length ? `<p>Add a destination in Settings first.</p>${button("Open Settings", "destinations", "", "subtle")}` : ""}${dest ? `<div class="notice"><strong>${escape(dest.format || "Destination guidance")}</strong><p>${escape(dest.instructions || "Review this destination’s current posting rules before publishing.")}</p><small>${escape(dest.notes)}</small></div>` : ""}<label>Destination-specific copy<textarea name="text" rows="7" required maxlength="10000">${escape(prepare.text)}</textarea></label><small id="manual-count">${prepare.text?.length || 0} characters</small>${field("Published URL (optional)", "resultUrl", prepare.resultUrl, 'maxlength="2048"', "url")}<label>Completion notes<textarea name="notes" rows="2" maxlength="2000">${escape(prepare.notes)}</textarea></label><div class="actions">${button("Copy caption", "copy-task", "", "subtle")}${launch ? button(launch.prefilled ? "Open prefilled composer ↗" : "Open posting page ↗", "prepare-open", "", "subtle") : link(launchUrl, "Open destination")}<button class="primary" ${busy || !user ? "disabled" : ""}>Save manual task</button></div>${prepare.id ? `<div class="completion"><label class="check"><input type="checkbox" name="confirmed" id="manual-confirm"> I published this myself and want to record completion.</label>${button(prepare.state === "complete" ? "Reopen task" : "Mark complete", "complete-task", busy ? "disabled" : "", "subtle")}<p class="hint">Completion is your report, not confirmation from the social platform.</p></div>` : '<p class="hint">Save this task before recording completion.</p>'}</form></dialog><div class="modal-backdrop"></div>`;
 }
 function insightsPanel() {
   const pending = active(ws.tasks).filter((t) => t.state !== "complete").length;
@@ -913,17 +965,29 @@ function navigate(next: View) {
   showCoach();
   render();
 }
+// Quiet clipboard write: true when the text reached the clipboard. The
+// write itself is invoked synchronously when this is called, so callers must
+// call it (not await it) inside the click handler, before window.open() —
+// clipboard writes need transient user activation, and opening the tab
+// spends it. Safari is strictest: any await before the write rejects.
+async function copyQuiet(value = ""): Promise<boolean> {
+  if (!value.trim()) return false;
+  try {
+    await navigator.clipboard.writeText(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
 async function copy(value = "") {
   if (!value.trim()) {
     toast("Add some content first.");
     return;
   }
-  try {
-    await navigator.clipboard.writeText(value);
+  if (await copyQuiet(value))
     toast("Caption copied. Publish manually at your destination.");
-  } catch {
+  else
     toast("Clipboard unavailable. Select the caption and copy it manually.");
-  }
 }
 function openPrepare(item: Item, ref: string) {
   message = "";
@@ -976,6 +1040,14 @@ app.addEventListener("input", (event) => {
   if (target.dataset.batchCopy) {
     batchText[target.dataset.batchCopy] = target.value;
     batchDirty = true;
+    // The caption changed after it was copied: drop the checkmark. No
+    // re-render here (typing must keep focus) — remove the mark in place.
+    copiedDestinations.delete(target.dataset.batchCopy);
+    document
+      .querySelector(
+        `[data-copied-mark="${CSS.escape(target.dataset.batchCopy)}"]`,
+      )
+      ?.remove();
   }
   if (form === "manual-form" && prepare && target.name !== "confirmed") {
     prepare = { ...prepare, [target.name]: target.value };
@@ -1297,7 +1369,41 @@ app.addEventListener("click", (event) => {
     return;
   }
   if (action === "batch-copy") {
-    void copy(batchText[id || ""]);
+    const text = batchText[id || ""];
+    void copyQuiet(text).then((ok) => {
+      if (!ok) {
+        toast("Clipboard unavailable. Select the caption and copy it manually.");
+        return;
+      }
+      if (id) copiedDestinations.add(id);
+      toast("Caption copied. Publish manually at your destination.");
+      render();
+    });
+    return;
+  }
+  if (action === "batch-copy-all") {
+    const dest = active(ws.destinations).filter(
+      (d) =>
+        batchSelected.includes(d.id) && d.active !== false && url(d.url),
+    );
+    if (!dest.length) {
+      toast("Select at least one destination.");
+      return;
+    }
+    const joined = dest
+      .map((d) => `--- ${d.name} ---\n${batchText[d.id] || ""}`)
+      .join("\n\n");
+    void copyQuiet(joined).then((ok) => {
+      if (!ok) {
+        toast(
+          "Clipboard unavailable. Select the captions and copy them manually.",
+        );
+        return;
+      }
+      for (const d of dest) copiedDestinations.add(d.id);
+      toast(`Copied ${dest.length} caption${dest.length === 1 ? "" : "s"}.`);
+      render();
+    });
     return;
   }
   if (action === "batch-share") {
@@ -1325,14 +1431,55 @@ app.addEventListener("click", (event) => {
       toast("Select an active destination.");
       return;
     }
-    const outcomes = dest.map((d) => shareLaunch(d, batchText[d.id] || ""));
-    for (const launch of outcomes)
-      window.open(launch.url, "_blank", "noopener,noreferrer");
-    toast(
-      "Requested " +
-        outcomes.length +
-        " destination page(s). If extra tabs are blocked, open each destination individually. Review before posting.",
-    );
+    // Copy FIRST, synchronously, inside this click handler — clipboard
+    // writes need transient user activation and opening the tab spends it.
+    // copyQuiet is only *called* here (never awaited in the loop), so every
+    // writeText is invoked while the gesture is still live. With several
+    // destinations the clipboard ends up holding the last one's caption;
+    // the toast says so, and Copy all has every caption.
+    const mediaUrl = firstImageMediaUrl(batchPost);
+    blockedDestinations = [];
+    let copiedName = "";
+    for (const d of dest) {
+      const text = batchText[d.id] || "";
+      if (text.trim()) {
+        void copyQuiet(text).then((ok) => {
+          if (!ok)
+            toast(
+              "Clipboard unavailable. Select the caption and copy it manually.",
+            );
+        });
+        copiedName = d.name || d.platform || "Destination";
+      }
+      const launch = shareLaunch(d, text, mediaUrl);
+      // window.open() returns null when the browser blocks the tab (only
+      // ~1 popup per gesture is allowed). Collect the blocked ones instead
+      // of failing silently.
+      if (!window.open(launch.url, "_blank", "noopener,noreferrer"))
+        blockedDestinations.push({
+          id: d.id,
+          name: d.name || d.platform || "Destination",
+          url: launch.url,
+        });
+    }
+    if (blockedDestinations.length) {
+      render();
+      toast(
+        blockedDestinations.length === 1
+          ? "1 tab was blocked — allow pop-ups for ghostpost.planet-x.co, or open it from the link below."
+          : `${blockedDestinations.length} tabs were blocked — allow pop-ups for ghostpost.planet-x.co, or open them one by one.`,
+      );
+    } else if (action === "batch-open") {
+      toast("Caption copied — paste it in the composer.");
+    } else if (copiedName) {
+      toast(
+        `Opened ${dest.length} destination page${dest.length === 1 ? "" : "s"}. The ${copiedName} caption is on the clipboard — Copy all has every caption.`,
+      );
+    } else {
+      toast(
+        `Opened ${dest.length} destination page${dest.length === 1 ? "" : "s"}. Add a caption to copy it first next time.`,
+      );
+    }
     return;
   }
   if (action === "batch-save") {
@@ -1569,6 +1716,39 @@ app.addEventListener("click", (event) => {
   }
   if (action === "copy-task") {
     void copy(prepare?.text);
+    return;
+  }
+  if (action === "prepare-open" && prepare) {
+    const launchUrl =
+      ws.destinations.find((d) => d.id === prepare!.destinationId)?.url ||
+      prepare.destinationUrl;
+    if (!launchUrl) {
+      toast("Add a destination URL first.");
+      return;
+    }
+    const launch = launchFor(
+      { url: launchUrl },
+      prepare.text || "",
+      firstImageMediaUrl(taskSourcePost),
+    );
+    if (!launch) {
+      toast("Choose a valid destination URL.");
+      return;
+    }
+    // Copy first, synchronously, before the tab takes focus — same
+    // clipboard-activation rule as the batch dialog.
+    if ((prepare.text || "").trim())
+      void copyQuiet(prepare.text || "").then((ok) => {
+        if (!ok)
+          toast(
+            "Clipboard unavailable. Select the caption and copy it manually.",
+          );
+      });
+    if (!window.open(launch.url, "_blank", "noopener,noreferrer"))
+      toast(
+        "That tab was blocked — allow pop-ups for ghostpost.planet-x.co, or open the destination from Settings.",
+      );
+    else toast("Caption copied — paste it in the composer.");
     return;
   }
   if (action === "bulk-select-all") {

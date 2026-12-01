@@ -66,6 +66,14 @@ URL.createObjectURL = (blob) => {
   return "blob:fixture";
 };
 URL.revokeObjectURL = () => {};
+// window.open stub: records opened URLs; openResult controls the return
+// value — {} for a successful open, null for a browser-blocked tab.
+let opened = [],
+  openResult = {};
+window.open = (url) => {
+  opened.push(url);
+  return openResult;
+};
 const click = (selector) => {
   const element = document.querySelector(selector);
   assert.ok(element, selector);
@@ -411,6 +419,101 @@ test("bulk prepare walks each selected post through the batch dialog", async () 
       state.workspace.tasks.some((t) => t.contentRef === "buffer:" + id),
       id + " task exists",
     );
+});
+test("batch open copies the caption before opening the prefilled composer", async () => {
+  location.hash = "#queue";
+  window.dispatchEvent(new window.Event("hashchange"));
+  click('.campaign-card [data-action="batch-post"]');
+  assert.ok(document.querySelector("#batch-dialog"), "batch dialog open");
+  const caption = document.querySelector("#batch-dialog textarea").value;
+  assert.ok(caption.length > 0, "caption present");
+  assert.equal(
+    document.querySelector('#batch-dialog [data-action="batch-open"]')
+      .textContent,
+    "Open prefilled composer ↗",
+  );
+  opened = [];
+  openResult = {};
+  copied = "";
+  click('#batch-dialog [data-action="batch-open"]');
+  await until(() => copied === caption);
+  assert.equal(opened.length, 1);
+  assert.match(opened[0], /^https:\/\/www\.reddit\.com\/submit\?/);
+  assert.match(decodeURIComponent(opened[0]), /selftext=true/);
+  assert.match(
+    document.querySelector("#toast").textContent,
+    /Caption copied — paste it in the composer/,
+  );
+  click('#batch-dialog [data-action="batch-close"]');
+});
+test("blocked tabs are named in the toast and rendered as plain links", async () => {
+  click('.campaign-card [data-action="batch-post"]');
+  assert.ok(document.querySelector("#batch-dialog"), "batch dialog open");
+  opened = [];
+  openResult = null;
+  click('#batch-dialog [data-action="batch-open-all"]');
+  assert.equal(opened.length, 1);
+  assert.match(
+    document.querySelector("#toast").textContent,
+    /1 tab was blocked — allow pop-ups for ghostpost\.planet-x\.co/,
+  );
+  const blockedLink = document.querySelector(
+    '#batch-dialog .notice a[href^="https://www.reddit.com/submit"]',
+  );
+  assert.ok(blockedLink, "blocked destination rendered as a link");
+  assert.match(blockedLink.textContent, /Fixture Reddit/);
+  openResult = {};
+  click('#batch-dialog [data-action="batch-close"]');
+  assert.equal(document.querySelector("#batch-dialog"), null);
+});
+test("per-destination Copy marks the destination copied in memory", async () => {
+  click('.campaign-card [data-action="batch-post"]');
+  assert.equal(document.querySelector(".copied-mark"), null);
+  click('#batch-dialog [data-action="batch-copy"]');
+  await until(() => document.querySelector(".copied-mark"));
+  assert.match(
+    document.querySelector(".copied-mark").textContent,
+    /✓ Copied/,
+  );
+  click('#batch-dialog [data-action="batch-close"]');
+});
+test("copy-all joins every selected caption with a destination separator", async () => {
+  click('.campaign-card [data-action="batch-post"]');
+  const caption = document.querySelector("#batch-dialog textarea").value;
+  copied = "";
+  click('#batch-dialog [data-action="batch-copy-all"]');
+  await until(() => copied.includes("--- Fixture Reddit ---"));
+  assert.ok(copied.includes(caption), "joined text carries the caption");
+  await until(() => document.querySelector(".copied-mark"));
+  assert.match(
+    document.querySelector("#toast").textContent,
+    /Copied 1 caption/,
+  );
+  click('#batch-dialog [data-action="batch-close"]');
+});
+test("prepare dialog opens through shareLaunch with the prefilled label", async () => {
+  location.hash = "#composer";
+  window.dispatchEvent(new window.Event("hashchange"));
+  click('[data-action="prepare-draft"][data-id="draft"]');
+  assert.ok(document.querySelector("#manual-dialog"), "manual dialog open");
+  click('#manual-dialog [data-action="prepare-destination"][data-id="reddit"]');
+  const openButton = document.querySelector(
+    '#manual-dialog [data-action="prepare-open"]',
+  );
+  assert.ok(openButton, "prepare open button routes through shareLaunch");
+  assert.equal(openButton.textContent, "Open prefilled composer ↗");
+  opened = [];
+  openResult = {};
+  copied = "";
+  click('#manual-dialog [data-action="prepare-open"]');
+  await until(() => copied === "Draft without media");
+  assert.equal(opened.length, 1);
+  assert.match(opened[0], /^https:\/\/www\.reddit\.com\/submit\?/);
+  assert.match(
+    document.querySelector("#toast").textContent,
+    /Caption copied — paste it in the composer/,
+  );
+  click('#manual-dialog [data-action="close-prepare"]');
 });
 test("settings destination rows and the prepare dialog show brand icons; the platform list includes LinkedIn and Pinterest", async () => {
   location.hash = "#settings";

@@ -1,3 +1,5 @@
+import { publicMediaUrl } from "./media";
+
 export type DestinationPreset = {
   id: string;
   label: string;
@@ -52,6 +54,10 @@ export function variantFor(source: string, _destination: Destination) {
 export function shareLaunch(
   destination: Destination,
   caption: string,
+  // Absolute public URL of an image to attach (Pinterest only). The caller
+  // passes the selected asset's proxied media URL; shareLaunch keeps only a
+  // valid public https URL and drops anything else.
+  mediaUrl = "",
 ): ShareLaunch {
   let u: URL;
   try {
@@ -90,7 +96,61 @@ export function shareLaunch(
       prefilled: true,
       explanation: "X text compose intent. Attach media manually.",
     };
-  else
+  else if (
+    host === "threads.com" ||
+    host.endsWith(".threads.com") ||
+    host === "threads.net" ||
+    host.endsWith(".threads.net")
+  ) {
+    const params = new URLSearchParams({ text });
+    // The intent's url is a link attached to the post, not the place being
+    // posted to — so only attach it when the stored URL has a real path. A
+    // bare threads.com home URL is not a meaningful attachment.
+    if (u.pathname !== "/") params.set("url", u.href);
+    result = {
+      url: "https://www.threads.com/intent/post?" + params,
+      prefilled: true,
+      explanation: "Threads text compose intent. Attach media manually.",
+    };
+  } else if (host === "facebook.com" || host.endsWith(".facebook.com"))
+    // Link-only: Facebook's composer takes title/text/image from the shared
+    // page's Open Graph tags, not from the URL. prefilled stays false so the
+    // button reads "Open posting page", not "Open prefilled composer".
+    result = {
+      url:
+        "https://www.facebook.com/sharer/sharer.php?" +
+        new URLSearchParams({ u: u.href }),
+      prefilled: false,
+      explanation:
+        "Facebook link share. The caption is not prefilled — paste it manually.",
+    };
+  else if (host === "linkedin.com" || host.endsWith(".linkedin.com"))
+    // Link-only, same as Facebook: the preview comes from Open Graph tags.
+    result = {
+      url:
+        "https://www.linkedin.com/sharing/share-offsite/?" +
+        new URLSearchParams({ url: u.href }),
+      prefilled: false,
+      explanation:
+        "LinkedIn link share. The caption is not prefilled — paste it manually.",
+    };
+  else if (host === "pinterest.com" || host.endsWith(".pinterest.com")) {
+    // Best of the four: prefills the page URL, an image and the description.
+    // The board is chosen by the user on Pinterest. media is only sent when
+    // the caller supplied a valid public https URL; without one the pin
+    // still prefills url + description and the user picks an image there.
+    const params = new URLSearchParams({ url: u.href });
+    const media = publicMediaUrl(mediaUrl);
+    if (media) params.set("media", media);
+    params.set("description", text);
+    result = {
+      url: "https://www.pinterest.com/pin/create/button/?" + params,
+      prefilled: true,
+      explanation: media
+        ? "Pinterest pin intent. Image + description prefilled; choose a board."
+        : "Pinterest pin intent. Description prefilled; pick an image on Pinterest.",
+    };
+  } else
     return {
       url: u.href,
       prefilled: false,

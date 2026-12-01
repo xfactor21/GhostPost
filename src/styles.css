@@ -1843,6 +1843,13 @@ details[open] > summary {
 .batch-destination .actions {
   margin-top: 10px;
 }
+.copied-mark {
+  color: #9ce4cd;
+  font-size: 12px;
+  font-weight: 700;
+  align-self: center;
+  white-space: nowrap;
+}
 #batch-dialog {
   width: min(750px, calc(100vw - 30px));
   max-height: 88dvh;

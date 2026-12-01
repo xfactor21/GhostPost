@@ -188,6 +188,104 @@ test("manual destination adaptation preserves captions and validates exact host 
     false,
   );
 });
+test("shareLaunch prefills Threads, Facebook, LinkedIn and Pinterest; link-only stays link-only", () => {
+  const text = "Hello from GhostPost";
+  const threads = shareLaunch(
+    { url: "https://www.threads.com/@example" },
+    text,
+  );
+  assert.equal(threads.prefilled, true);
+  assert.equal(
+    new URL(threads.url).origin + new URL(threads.url).pathname,
+    "https://www.threads.com/intent/post",
+  );
+  assert.equal(new URL(threads.url).searchParams.get("text"), text);
+  assert.equal(
+    new URL(threads.url).searchParams.get("url"),
+    "https://www.threads.com/@example",
+  );
+  // A bare threads.com home URL is not a meaningful link attachment.
+  assert.equal(
+    new URL(shareLaunch({ url: "https://www.threads.com/" }, text).url)
+      .searchParams.has("url"),
+    false,
+  );
+  const facebook = shareLaunch(
+    { url: "https://www.facebook.com/example" },
+    text,
+  );
+  assert.equal(facebook.prefilled, false);
+  assert.equal(
+    new URL(facebook.url).origin + new URL(facebook.url).pathname,
+    "https://www.facebook.com/sharer/sharer.php",
+  );
+  assert.equal(
+    new URL(facebook.url).searchParams.get("u"),
+    "https://www.facebook.com/example",
+  );
+  const linkedin = shareLaunch(
+    { url: "https://www.linkedin.com/company/example" },
+    text,
+  );
+  assert.equal(linkedin.prefilled, false);
+  assert.equal(
+    new URL(linkedin.url).origin + new URL(linkedin.url).pathname,
+    "https://www.linkedin.com/sharing/share-offsite/",
+  );
+  assert.equal(
+    new URL(linkedin.url).searchParams.get("url"),
+    "https://www.linkedin.com/company/example",
+  );
+  const media = "https://ghostpost.planet-x.co/api/buffer/media/post-1/asset1";
+  const pinterest = shareLaunch(
+    { url: "https://www.pinterest.com/pin/123/" },
+    text,
+    media,
+  );
+  assert.equal(pinterest.prefilled, true);
+  assert.equal(
+    new URL(pinterest.url).origin + new URL(pinterest.url).pathname,
+    "https://www.pinterest.com/pin/create/button/",
+  );
+  assert.equal(new URL(pinterest.url).searchParams.get("url"), "https://www.pinterest.com/pin/123/");
+  assert.equal(new URL(pinterest.url).searchParams.get("media"), media);
+  assert.equal(new URL(pinterest.url).searchParams.get("description"), text);
+  // Without a valid public media URL the pin still prefills url + description.
+  const noMedia = shareLaunch(
+    { url: "https://www.pinterest.com/pin/123/" },
+    text,
+  );
+  assert.equal(noMedia.prefilled, true);
+  assert.equal(
+    new URL(noMedia.url).searchParams.has("media"),
+    false,
+  );
+  assert.equal(
+    new URL(noMedia.url).searchParams.get("description"),
+    text,
+  );
+  // A non-https or relative media URL is dropped, never passed through.
+  assert.equal(
+    new URL(
+      shareLaunch(
+        { url: "https://www.pinterest.com/pin/123/" },
+        text,
+        "/api/buffer/media/post-1/asset1",
+      ).url,
+    ).searchParams.has("media"),
+    false,
+  );
+  // Existing intents are unchanged.
+  assert.equal(
+    shareLaunch({ url: "https://bsky.app/profile/example.test" }, text)
+      .prefilled,
+    true,
+  );
+  assert.equal(
+    shareLaunch({ url: "https://x.com/" }, text).prefilled,
+    true,
+  );
+});
 test("destination presets cover every ghost destination with a brand icon", () => {
   assert.equal(DESTINATIONS.length, 11);
   assert.deepEqual(
