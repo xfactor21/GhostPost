@@ -258,7 +258,7 @@ async function accessToken(userId: string): Promise<string> {
     await patchConnection(
       userId,
       saved,
-      { reconnectRequired: true },
+      { reconnectRequired: true, refreshId: undefined },
       { refreshId },
     ).catch(() => undefined);
     throw new PublicError(
@@ -427,7 +427,7 @@ async function ownedPost(userId: string, id: string, fresh = false) {
     );
   const post = {
     ...result.post,
-    text: result.post.text.slice(0, 10000),
+    text: (result.post.text || "").slice(0, 10000),
     assets: normalizeAssets(result.post.id, result.post.assets),
   };
   cacheMedia(userId, post, token);
@@ -621,12 +621,20 @@ export const handler = router({
   "GET /api/buffer/status": [
     secured(async () => {
       const names = await secrets.listSecretNames();
+      let databaseReady = false;
+      try {
+        await db.get("health_probe", ["connectivity"]);
+        databaseReady = true;
+      } catch {
+        /* Derived status only. */
+      }
       return json({
         configured: [
           "BUFFER_CLIENT_ID",
           "BUFFER_CLIENT_SECRET",
           "GHOSTPOST_TOKEN_ENCRYPTION_KEY",
         ].every((name) => names.includes(name)),
+        databaseReady,
         callback: CALLBACK,
         mode: "read-only",
       });
@@ -767,7 +775,6 @@ export const handler = router({
       const request = input(body);
       const state = typeof request.state === "string" ? request.state : "";
       const cookies = [
-        ...(event.cookies || []),
         event.headers?.cookie || event.headers?.Cookie || "",
       ].join(";");
       const browserState = cookies
@@ -926,13 +933,23 @@ export const handler = router({
             "Choose an organization available to this Buffer account.",
             403,
           );
+        const syncedAt = Date.now();
+        await db.tx.update("sync_meta", [
+          {
+            id: hash(user!.userId),
+            record: {
+              ownerId: user!.userId,
+              data: { mode, syncedAt, organizationId: "" },
+            },
+          },
+        ]);
         return json({
           accountId: account.id,
           organizations: [],
           channels: [],
           posts: [],
           pageInfo: { hasNextPage: false },
-          syncedAt: Date.now(),
+          syncedAt,
         });
       }
       const orgLiteral = JSON.stringify(org.id);
@@ -943,12 +960,12 @@ export const handler = router({
           `query GhostPostChannels { channels(input: { organizationId: ${orgLiteral} }) { id name service avatar isDisconnected isLocked isQueuePaused allowedActions timezone externalLink } }`,
         );
         data = {
-          channels: result.channels.map((channel) => ({
+          channels: (result.channels || []).map((channel) => ({
             ...channel,
             canScheduleInBuffer:
               !channel.isDisconnected &&
               !channel.isLocked &&
-              channel.allowedActions.includes("scheduleUpdates"),
+              (channel.allowedActions || []).includes("scheduleUpdates"),
           })),
         };
       } else {
@@ -961,12 +978,12 @@ export const handler = router({
         const query = `query GhostPostPosts { posts(first: 30, after: ${after ? JSON.stringify(after) : "null"}, input: { organizationId: ${orgLiteral}, filter: { status: ${statuses} }, sort: [{ field: dueAt, direction: ${direction} }, { field: createdAt, direction: ${direction} }] }) { edges { node { id text channelId status dueAt sentAt createdAt externalLink contentItemId ideaId assets { id mimeType source thumbnail } } } pageInfo { hasNextPage endCursor } } }`;
         const result = await graph<{ posts: Page }>(token, query);
         data = {
-          posts: result.posts.edges.map((edge) => ({
+          posts: (result.posts?.edges || []).map((edge) => ({
             ...edge.node,
-            text: edge.node.text.slice(0, 10000),
+            text: (edge.node.text || "").slice(0, 10000),
             assets: normalizeAssets(edge.node.id, edge.node.assets),
           })),
-          pageInfo: result.posts.pageInfo,
+          pageInfo: result.posts?.pageInfo,
         };
       }
       if (Array.isArray(data.posts))

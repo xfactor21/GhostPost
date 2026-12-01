@@ -5,7 +5,7 @@ export type ShareLaunch = {
   explanation: string;
 };
 export function variantFor(source: string, _destination: Destination) {
-  return source.trim();
+  return (source || "").trim();
 }
 export function shareLaunch(
   destination: Destination,
