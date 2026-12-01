@@ -2,7 +2,7 @@
 
 Private publishing workspace and read-only Buffer companion, built with Next.js, Vercel Functions, Neon Postgres, and Managed Neon Auth. No AppDeploy runtime, SDK, database, authentication, or policy hosting is used.
 
-**Candidate: v0.4.0.** The audit branch is `fix/ghostpost-full-audit-buffer-oauth`; production still serves v0.3.1. See [the audit and deployment checklist](docs/GhostPost-11.14-v0.4.0-audit-report.md) for evidence and remaining live checks. Do not merge or deploy this branch without owner authorization.
+**v0.4.0 is deployed to production** (merged Nov 15, 2026; production serves v0.4.0 at https://ghostpost.planet-x.co). See [the audit and deployment checklist](docs/GhostPost-11.14-v0.4.0-audit-report.md) for evidence and remaining live checks. Git auto-deployments are disabled — only an explicitly authorized release may deploy; use `[DEPLOY]` on the authorized release commit.
 
 ## Run and verify
 
