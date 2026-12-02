@@ -740,17 +740,26 @@ em {
 }
 /* Hero tip sign: hidden below the desktop breakpoint (the ghost column is
    too narrow there); the ghost still bobs on tablets, and stays a static
-   watermark on phones. Tips crossfade on the same 20s cycle as the drift,
-   so text and motion stay phase-locked across re-renders. */
+   watermark on phones. On desktop the ghost wanders (see heroWander in
+   main.ts): the sign fades out while he glides to a new spot, then fades
+   back in with the next tip. Tips are bigger than before, with keywords
+   highlighted. */
 .hero-sign {
   display: none;
   position: relative;
   width: 250px;
-  min-height: 62px;
+  min-height: 82px;
   background: var(--panel-solid);
   border: 1px solid var(--border-pink);
   border-radius: 12px;
   box-shadow: 0 8px 30px var(--shadow);
+  transition:
+    opacity 0.45s ease,
+    visibility 0.45s ease;
+}
+.hero-sign-faded {
+  opacity: 0;
+  visibility: hidden;
 }
 .hero-sign::after {
   content: "";
@@ -771,15 +780,23 @@ em {
   align-items: center;
   gap: 4px;
   padding: 10px 13px;
-  font-size: 10px;
-  line-height: 1.6;
+  font-size: 13px;
+  line-height: 1.55;
   color: var(--text-2);
   opacity: 0;
   /* Hidden tips must not be clickable or focusable: visibility is toggled
-     in the keyframes below, so the planet-x.co link is only reachable while
-     its tip is showing. */
+     by the hero-tip-active class (see heroWander), so the planet-x.co link
+     is only reachable while its tip is showing. */
   visibility: hidden;
   pointer-events: none;
+}
+.hero-tip-active {
+  opacity: 1;
+  visibility: visible;
+}
+.hero-tip strong {
+  color: var(--pink);
+  font-weight: 700;
 }
 .hero-tip a {
   color: var(--cyan);
@@ -787,27 +804,15 @@ em {
   pointer-events: auto;
   white-space: nowrap;
 }
-.hero-tip:first-child {
-  opacity: 1;
-}
 @media (min-width: 1181px) {
   .hero-sign {
     display: block;
   }
-  .hero-ghost svg {
-    animation: ghost-drift 20s ease-in-out infinite;
-  }
-  .hero-tip:nth-child(1) {
-    animation: ghost-tip-1 20s ease-in-out infinite;
-  }
-  .hero-tip:nth-child(2) {
-    animation: ghost-tip-2 20s ease-in-out infinite;
-  }
-  .hero-tip:nth-child(3) {
-    animation: ghost-tip-3 20s ease-in-out infinite;
-  }
-  .hero-tip:nth-child(4) {
-    animation: ghost-tip-4 20s ease-in-out infinite;
+  /* The ghost wanders via JS (heroWander): the container glides between
+     spots on a 1.2s transition; the sign fades out and back in per tip. */
+  .hero-ghost {
+    transition: transform 1.2s cubic-bezier(0.45, 0.05, 0.35, 1);
+    will-change: transform;
   }
 }
 @media (min-width: 661px) and (max-width: 1180px) {
@@ -815,89 +820,9 @@ em {
     animation: ghost-hover 4s ease-in-out infinite;
   }
 }
-@keyframes ghost-drift {
-  0%,
-  18% {
-    transform: translateX(-64px) translateY(2px) rotate(-9deg);
-  }
-  23%,
-  41% {
-    transform: translateX(58px) translateY(-14px) rotate(11deg);
-  }
-  46%,
-  64% {
-    transform: translateX(-44px) translateY(-10px) rotate(-11deg);
-  }
-  69%,
-  87% {
-    transform: translateX(66px) translateY(-16px) rotate(12deg);
-  }
-  92%,
-  100% {
-    transform: translateX(-64px) translateY(2px) rotate(-9deg);
-  }
-}
-@keyframes ghost-tip-1 {
-  0%,
-  19% {
-    opacity: 1;
-    visibility: visible;
-  }
-  23%,
-  100% {
-    opacity: 0;
-    visibility: hidden;
-  }
-}
-@keyframes ghost-tip-2 {
-  0%,
-  22% {
-    opacity: 0;
-    visibility: hidden;
-  }
-  26%,
-  44% {
-    opacity: 1;
-    visibility: visible;
-  }
-  48%,
-  100% {
-    opacity: 0;
-    visibility: hidden;
-  }
-}
-@keyframes ghost-tip-3 {
-  0%,
-  47% {
-    opacity: 0;
-    visibility: hidden;
-  }
-  51%,
-  69% {
-    opacity: 1;
-    visibility: visible;
-  }
-  73%,
-  100% {
-    opacity: 0;
-    visibility: hidden;
-  }
-}
-@keyframes ghost-tip-4 {
-  0%,
-  72% {
-    opacity: 0;
-    visibility: hidden;
-  }
-  76%,
-  94% {
-    opacity: 1;
-    visibility: visible;
-  }
-  98%,
-  100% {
-    opacity: 0;
-    visibility: hidden;
+@media (min-width: 661px) and (max-width: 1180px) {
+  .hero-ghost svg {
+    animation: ghost-hover 4s ease-in-out infinite;
   }
 }
 .actions {
@@ -2356,7 +2281,9 @@ details[open] > summary {
 @media (prefers-reduced-motion: reduce) {
   .campaign-card,
   .campaign-tab,
-  .batch-destination {
+  .batch-destination,
+  .hero-ghost,
+  .hero-sign {
     transition: none !important;
   }
   .campaign-ghost,

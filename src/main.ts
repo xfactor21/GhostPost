@@ -655,7 +655,7 @@ function navigation() {
     navClass?: string;
   }[] = [
     { label: "Workshop", href: "#workshop", activeView: "workshop" },
-    { label: "Drafts", href: "#composer", activeView: "composer" },
+    { label: "Schedule", href: "#schedule", activeView: "schedule" },
     {
       label: "BUFFER",
       href: "#buffer",
@@ -728,6 +728,78 @@ function postCard(post: Post, selectable = false) {
 function taskCard(task: Item) {
   return `<article class="task-card"><div class="section-row"><strong>${escape(task.destinationName)}</strong>${badge(task.state === "complete" ? "User-reported complete" : task.state === "scheduled" ? "Scheduled · " + date(task.plannedAt) : "Manual · pending", task.state === "complete" || task.state === "scheduled" ? "good" : "")}</div><p>${escape(task.text?.slice(0, 180))}</p><small>${task.completedAt ? escape(date(task.completedAt)) : task.state === "scheduled" ? "Reminder only — open the destination at the planned time and publish manually." : "Open the destination, publish manually, then confirm completion."}</small><div class="actions">${button("Open task", "open-task", `data-id="${escape(task.id)}"`, "subtle")}${button("Archive", "archive", `data-kind="tasks" data-id="${escape(task.id)}"`, "text-button")}</div></article>`;
 }
+// Hero ghost wander: the ghost is meant to read as conscious, not as a
+// fixed drift loop. On wide screens he glides to a new spot every few
+// seconds and stops there; the tip sign fades out with the old message and
+// fades back in at the new spot with the next tip. Keywords in each tip are
+// highlighted. The loop only runs on desktop widths with motion allowed;
+// everywhere else the ghost keeps its existing bob/static behaviour.
+const heroTips = [
+  `Next post's already in <strong>Buffer</strong> — I'll lay out the <strong>manual versions</strong>.`,
+  `One post, <strong>every destination</strong> — adapt the caption for each room.`,
+  `<strong>You publish</strong>, I prepare. Mark it done when it's live.`,
+  `More from <strong>planet X</strong> — apps, music, experiments. <a href="https://planet-x.co" target="_blank" rel="noopener noreferrer">planet-x.co ↗</a>`,
+];
+const heroSpots = [
+  { x: -72, y: -16, r: -10 },
+  { x: 28, y: -20, r: 8 },
+  { x: -40, y: 14, r: -5 },
+  { x: -78, y: 6, r: 11 },
+  { x: 12, y: -24, r: -3 },
+  { x: -58, y: -8, r: 7 },
+];
+let heroSpotIndex = 0;
+let heroTipIndex = 0;
+let heroWanderStarted = false;
+let heroWanderTimer: ReturnType<typeof setTimeout> | undefined;
+function heroWanderEnabled() {
+  try {
+    return (
+      typeof matchMedia === "function" &&
+      matchMedia("(min-width: 1181px)").matches &&
+      !matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
+  } catch {
+    return false;
+  }
+}
+function heroSpotStyle() {
+  const spot = heroSpots[heroSpotIndex];
+  return `transform: translate(${spot.x}px, ${spot.y}px) rotate(${spot.r}deg)`;
+}
+function applyHeroSpot() {
+  const ghostEl = document.querySelector<HTMLElement>(".hero-ghost");
+  if (!ghostEl) return;
+  const spot = heroSpots[heroSpotIndex];
+  ghostEl.style.transform = `translate(${spot.x}px, ${spot.y}px) rotate(${spot.r}deg)`;
+  document.querySelectorAll(".hero-tip").forEach((tip, i) => {
+    tip.classList.toggle("hero-tip-active", i === heroTipIndex);
+  });
+}
+function heroWanderTick() {
+  heroWanderTimer = setTimeout(heroWanderTick, 5200);
+  if (!heroWanderEnabled() || !document.querySelector(".hero-ghost")) return;
+  const sign = document.querySelector(".hero-sign");
+  sign?.classList.add("hero-sign-faded");
+  setTimeout(() => {
+    if (!heroWanderEnabled() || !document.querySelector(".hero-ghost")) return;
+    let next = heroSpotIndex;
+    while (next === heroSpotIndex)
+      next = Math.floor(Math.random() * heroSpots.length);
+    heroSpotIndex = next;
+    heroTipIndex = (heroTipIndex + 1) % heroTips.length;
+    applyHeroSpot();
+    document
+      .querySelector(".hero-sign")
+      ?.classList.remove("hero-sign-faded");
+  }, 450);
+}
+function startHeroWander() {
+  if (heroWanderStarted || !heroWanderEnabled()) return;
+  heroWanderStarted = true;
+  applyHeroSpot();
+  heroWanderTimer = setTimeout(heroWanderTick, 5200);
+}
 function todayView() {
   const posts = [...queue, ...history].filter(
     (post) => dateKey(post.sentAt || post.dueAt || post.createdAt) === today(),
@@ -736,7 +808,7 @@ function todayView() {
   const drafts = active(ws.drafts).sort(
     (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0),
   );
-  return `<section class="hero panel"><div><span class="section-label">MISSION CONTROL · PLANET.X</span><h1>Your next post,<br><em>without the clutter.</em></h1><p>Connect Buffer, adapt your next post for manual destinations, and track the human last mile.</p><div class="actions">${button("Next Buffer post", "next-buffer", !linked || !queue.length ? "disabled" : "", "primary")}${button("Write a draft", "new", "", "subtle")}${linked ? button("View scheduled posts", "schedule", "", "subtle") : button(configured ? "Connect Buffer" : "Set up Buffer", configured ? "connect" : "settings", "", "subtle")}</div></div><div class="hero-ghost"><div class="hero-sign"><span class="hero-tip" aria-hidden="true">Next post's already in Buffer — I'll lay out the manual versions.</span><span class="hero-tip" aria-hidden="true">One post, every destination — adapt the caption for each room.</span><span class="hero-tip" aria-hidden="true">You publish, I prepare. Mark it done when it's live.</span><span class="hero-tip">More from planet X — apps, music, experiments. <a href="https://planet-x.co" target="_blank" rel="noopener noreferrer">planet-x.co ↗</a></span></div>${ghost}</div></section>
+  return `<section class="hero panel"><div><span class="section-label">MISSION CONTROL · PLANET.X</span><h1>Your next post,<br><em>without the clutter.</em></h1><p>Connect Buffer, adapt your next post for manual destinations, and track the human last mile.</p><div class="actions">${button("Next Buffer post", "next-buffer", !linked || !queue.length ? "disabled" : "", "primary")}${button("Write a draft", "new", "", "subtle")}${linked ? button("View scheduled posts", "schedule", "", "subtle") : button(configured ? "Connect Buffer" : "Set up Buffer", configured ? "connect" : "settings", "", "subtle")}</div></div><div class="hero-ghost"${heroWanderEnabled() ? ` style="${heroSpotStyle()}"` : ""}><div class="hero-sign">${heroTips.map((tip, i) => `<span class="hero-tip${i === heroTipIndex ? " hero-tip-active" : ""}">${tip}</span>`).join("")}</div>${ghost}</div></section>
   <section class="connection-strip panel" aria-label="Buffer connection"><div><strong>${linked ? (reconnect ? "Buffer needs reconnecting" : "Buffer connected") : configured ? "Connect your Buffer account" : "Buffer setup needs finishing"}</strong><p>${linked ? (lastSync ? "Updated " + escape(date(lastSync)) : "Refresh to load your channels and posts.") : configured ? "Bring your channels, scheduled posts, and history into GhostPost." : "The new deployment needs its Buffer app credentials. You can still work on your drafts."}</p></div>${button(linked ? (reconnect ? "Reconnect" : "Refresh") : configured ? "Connect Buffer" : "View setup", linked ? (reconnect ? "connect" : "sync") : configured ? "connect" : "settings", busy ? "disabled" : "", "subtle")}</section>
   <div class="home-grid"><section><div class="section-row"><h2>Recent drafts</h2>${button("All drafts", "drafts", "", "text-button")}</div>${
     drafts
@@ -857,6 +929,17 @@ function serviceLabel(service: string) {
 // One big thumbnail for the browse grid: the first asset only. Video uses
 // its poster image; audio or a missing asset gets a plain tile. The full
 // media gallery still lives in the queue/history card and the prepare flow.
+//
+// Thumbnail source: Buffer's own public thumbnail/source URL, loaded
+// directly. The grid used to route every thumbnail through the
+// authenticated /api/buffer/media proxy, which re-fetches the post from
+// Buffer, re-derives the asset key, and re-downloads the file on every
+// request — any single failure in that chain (stale key after re-fetch,
+// expired or rejected thumbnail URL at download, rate limit) left the
+// card with a broken image, and it failed live even signed in. The direct
+// URL is the file Buffer generated for display; the proxy stays as the
+// onerror fallback (it re-fetches the post, so a fresh thumbnail URL is
+// tried) and the tile degrades to an honest empty state if both fail.
 function bufferThumb(post: Post) {
   const assets = post.assets || [];
   const asset = assets[0];
@@ -866,13 +949,20 @@ function bufferThumb(post: Post) {
       : "";
   if (!asset)
     return `<div class="buffer-thumb buffer-thumb-empty" aria-hidden="true"><span>No media</span></div>`;
+  const proxy = (thumbnail: boolean) =>
+    mediaPath(post.id, asset.key, thumbnail);
   if (asset.mimeType.startsWith("video/"))
     return asset.thumbnail
-      ? `<div class="buffer-thumb"><img loading="lazy" src="${escape(mediaPath(post.id, asset.key, true))}" alt="Video thumbnail"><span class="buffer-thumb-play">▶ Video</span>${more}</div>`
+      ? `<div class="buffer-thumb"><img loading="lazy" referrerpolicy="no-referrer" src="${escape(asset.thumbnail)}" data-buffer-thumb data-proxy-src="${escape(proxy(true))}" alt="Video thumbnail"><span class="buffer-thumb-play">▶ Video</span>${more}</div>`
       : `<div class="buffer-thumb buffer-thumb-empty" aria-hidden="true"><span>▶ Video</span>${more}</div>`;
   if (asset.mimeType.startsWith("audio/"))
     return `<div class="buffer-thumb buffer-thumb-empty" aria-hidden="true"><span>♪ Audio</span>${more}</div>`;
-  return `<div class="buffer-thumb"><img loading="lazy" src="${escape(mediaPath(post.id, asset.key, Boolean(asset.thumbnail)))}" alt="Post image">${more}</div>`;
+  // Images: prefer the smaller thumbnail file Buffer generated; fall back
+  // to the full source image when Buffer returned no thumbnail.
+  const direct = asset.thumbnail || asset.source;
+  if (!direct)
+    return `<div class="buffer-thumb"><img loading="lazy" referrerpolicy="no-referrer" src="${escape(proxy(false))}" data-buffer-thumb alt="Post image">${more}</div>`;
+  return `<div class="buffer-thumb"><img loading="lazy" referrerpolicy="no-referrer" src="${escape(direct)}" data-buffer-thumb data-proxy-src="${escape(proxy(Boolean(asset.thumbnail)))}" alt="Post image">${more}</div>`;
 }
 // The card title is the post's first line, bold — Buffer posts have no
 // title field. Media-only posts get no title row.
@@ -1600,6 +1690,25 @@ app.addEventListener(
   "error",
   (event) => {
     const target = event.target as HTMLElement;
+    if (target.matches("[data-buffer-thumb]")) {
+      // Grid thumbnails load Buffer's public URL first; if that fails,
+      // retry once through the app's media proxy (which re-fetches the
+      // post, so a fresh thumbnail URL is tried). If that fails too, the
+      // tile degrades to an honest empty state — never a fake thumbnail.
+      const img = target as HTMLImageElement;
+      const proxy = img.dataset.proxySrc;
+      if (proxy && !img.dataset.proxyTried) {
+        img.dataset.proxyTried = "1";
+        img.src = proxy;
+        return;
+      }
+      const tile = img.closest(".buffer-thumb");
+      if (tile) {
+        tile.classList.add("buffer-thumb-empty");
+        tile.innerHTML = "<span>Thumbnail unavailable</span>";
+      }
+      return;
+    }
     if (target.matches("[data-media-preview],.media-attachment video")) {
       target.setAttribute(
         "aria-label",
@@ -2930,6 +3039,7 @@ async function init() {
   booting = false;
   showCoach();
   render();
+  startHeroWander();
   if (user && linked && !reconnect) await run(refreshBuffer);
 }
 function historyReplace() {

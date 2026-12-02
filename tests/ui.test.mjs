@@ -321,7 +321,7 @@ test("guide requested while a task dialog is open waits until the dialog closes"
   click('[data-action="coach-dismiss"]');
   assert.equal(document.querySelector(".coach-card"), null);
 });
-test("BUFFER is the middle top option, and the dock is the five-button original", async () => {
+test("BUFFER is the middle top option, Schedule is second, and the dock is the five-button original", async () => {
   location.hash = "#today";
   window.dispatchEvent(new window.Event("hashchange"));
   assert.equal(
@@ -334,9 +334,12 @@ test("BUFFER is the middle top option, and the dock is the five-button original"
   );
   assert.deepEqual(
     navLabels,
-    ["Workshop", "Drafts", "BUFFER", "History", "Settings"],
-    "BUFFER sits in the middle of the top bar",
+    ["Workshop", "Schedule", "BUFFER", "History", "Settings"],
+    "Schedule is second, BUFFER sits in the middle of the top bar",
   );
+  const scheduleLink = document.querySelector('nav a[href="#schedule"]');
+  assert.ok(scheduleLink, "Schedule top option");
+  assert.equal(scheduleLink.textContent, "Schedule");
   const bufferLink = document.querySelector('nav a[href="#buffer"]');
   assert.ok(bufferLink, "BUFFER top option");
   assert.ok(
@@ -742,10 +745,20 @@ test("BUFFER view shows every loaded post as its own card with media and the thr
   assert.ok(document.querySelector(".buffer-grid"), "cards sit in a grid");
   const thumb = first.querySelector(".buffer-thumb img");
   assert.ok(thumb, "card leads with a real thumbnail");
-  assert.match(
+  assert.equal(
     thumb.getAttribute("src"),
+    "https://example.invalid/thumb.png",
+    "thumbnail loads Buffer's public URL directly, not through the proxy",
+  );
+  assert.match(
+    thumb.getAttribute("data-proxy-src"),
     /^\/api\/buffer\/media\//,
-    "thumbnail is the post's Buffer media",
+    "the proxy stays as the onerror fallback",
+  );
+  assert.equal(
+    thumb.getAttribute("referrerpolicy"),
+    "no-referrer",
+    "direct media URL does not leak the workspace referrer",
   );
   const platforms = first.querySelector(".buffer-platforms");
   assert.ok(platforms, "card shows where it was posted");
@@ -944,6 +957,15 @@ test("hero ghost carries a rotating tip sign", async () => {
   assert.equal(tips.length, 4);
   for (const tip of tips)
     assert.ok(tip.textContent.trim().length > 10, "tip text");
+  assert.equal(
+    document.querySelectorAll(".hero-sign .hero-tip-active").length,
+    1,
+    "exactly one tip shows at a time",
+  );
+  assert.ok(
+    document.querySelector(".hero-sign .hero-tip strong"),
+    "tip keywords are highlighted",
+  );
   const planetTip = document.querySelector(
     '.hero-sign .hero-tip a[href="https://planet-x.co"]',
   );
