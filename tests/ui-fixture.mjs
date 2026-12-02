@@ -45,14 +45,30 @@ export const state = {
         url: "https://www.reddit.com/r/test/",
         active: true,
       },
+      {
+        id: "threads",
+        name: "Fixture Threads",
+        platform: "Threads",
+        url: "https://www.threads.com/",
+        active: true,
+      },
     ],
   },
 };
 export const auth = {
   getUser: async () =>
-    state.signedIn ? { userId: "dom-user", name: "Synthetic User" } : null,
+    state.signedIn
+      ? {
+          userId: "dom-user",
+          name: state.userName || "Synthetic User",
+          email: "synthetic@example.test",
+        }
+      : null,
   signOut: async () => {
     state.signedIn = false;
+  },
+  updateName: async (name) => {
+    state.userName = name;
   },
   signInWithRedirect: async () => {},
 };

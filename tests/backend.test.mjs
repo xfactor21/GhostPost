@@ -272,15 +272,33 @@ test("workspace CRUD is durable, validates URLs, rejects stale writes and isolat
   });
   assert.equal(r.data.tasks[0].verification, "user-reported");
   assert.ok(r.data.tasks[0].completedAt);
-  r = await call("DELETE", "/api/workspace/drafts/test", { revision: 5 });
+  // A scheduled task keeps its planned time and scheduled state — the
+  // reminder-only schedule GhostPost offers instead of a Buffer write.
+  r = await call("PUT", "/api/workspace/tasks/task", {
+    ...r.data.tasks[0],
+    revision: 5,
+    state: "scheduled",
+    plannedAt: "2026-12-05T10:00:00.000Z",
+  });
+  assert.equal(r.data.tasks[0].state, "scheduled");
+  assert.equal(r.data.tasks[0].plannedAt, "2026-12-05T10:00:00.000Z");
+  // A scheduled state without a planned time falls back to pending.
+  r = await call("PUT", "/api/workspace/tasks/task", {
+    ...r.data.tasks[0],
+    revision: 6,
+    state: "scheduled",
+    plannedAt: "",
+  });
+  assert.equal(r.data.tasks[0].state, "pending");
+  r = await call("DELETE", "/api/workspace/drafts/test", { revision: 7 });
   assert.equal(r.data.drafts[0].archived, true);
   r = await call("PUT", "/api/workspace/drafts/test", {
     ...r.data.drafts[0],
     archived: false,
-    revision: 6,
+    revision: 8,
   });
   assert.equal(r.data.drafts[0].archived, false);
-  assert.equal((await call("GET", "/api/workspace")).data.revision, 7);
+  assert.equal((await call("GET", "/api/workspace")).data.revision, 9);
   assert.equal(
     (await call("DELETE", "/api/workspace/drafts/test", { revision: 0 }, B))
       .status,

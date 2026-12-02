@@ -68,7 +68,14 @@ type Post = {
   ideaId?: string | null;
   assets?: MediaAsset[];
 };
-type View = "today" | "queue" | "composer" | "history" | "settings";
+type View =
+  | "today"
+  | "queue"
+  | "composer"
+  | "history"
+  | "settings"
+  | "workshop"
+  | "buffer";
 const app = document.querySelector<HTMLDivElement>("#app")!;
 const toastEl = document.querySelector<HTMLDivElement>("#toast")!;
 const emptyWorkspace = (): Workspace => ({
@@ -113,6 +120,22 @@ let editor: Item = {
   plannedAt: "",
 };
 let dirty = false;
+// Workshop scratchpad state — separate from the composer editor so drafting
+// an idea never clobbers a draft in progress.
+let workshopEditor: Item = {
+  id: "",
+  title: "",
+  text: "",
+  platform: "general",
+  campaign: "",
+  plannedAt: "",
+};
+let workshopDirty = false;
+// Multi-destination selection for the prepare dialog (the single
+// destinationId on `prepare` is kept for the per-task completion flow).
+let prepareDestinationIds = new Set<string>();
+// Profile menu open state (header account dropdown).
+let profileMenuOpen = false;
 let destinationEditor: Item = {
   id: "",
   name: "",
@@ -339,12 +362,42 @@ const guide: Record<
       ],
       tip: "Add each destination's posting URL once — I'll open it prefilled next time.",
     },
+    workshop: {
+      title: "Workshop — think it through first",
+      detail:
+        "A scratchpad for new posts. Quick ideas below, no Buffer involved.",
+      steps: [
+        "Pick a quick idea to start from.",
+        "Write it in your own words.",
+        "Post now, schedule a reminder, or save it to drafts.",
+      ],
+      tip: "Workshop drafts are yours alone — nothing here touches Buffer.",
+    },
+    buffer: {
+      title: "Everything Buffer holds",
+      detail:
+        "Every loaded Buffer post as its own card, with its picture and media.",
+      steps: [
+        "Search or filter by channel.",
+        "Open a card to see the full caption and media.",
+        "Save it to drafts, schedule a reminder, or prepare it by hand.",
+      ],
+      tip: "This is the full record — the queue groups campaigns, here each post stands alone.",
+    },
   };
 function coachKey() {
   return "ghostpost-tour-v1:" + (user?.userId || "guest") + ":" + view;
 }
 const guidePageForView = (v: View) =>
-  ({ today: 1, queue: 2, composer: 3, settings: 4, history: 5 })[v];
+  ({
+    today: 1,
+    queue: 2,
+    composer: 3,
+    settings: 4,
+    history: 5,
+    workshop: 3,
+    buffer: 2,
+  })[v];
 const guidePages: {
   title: string;
   detail: string;
@@ -460,7 +513,7 @@ const button = (label: string, action: string, extra = "", style = "") =>
   `<button type="button" class="${style}" data-action="${action}" ${extra}>${label}</button>`;
 const badge = (label: string, style = "") =>
   `<span class="badge ${style}">${escape(label)}</span>`;
-const ghost = `<svg viewBox="0 0 64 72" aria-hidden="true"><path d="M9 59V29C9 0 55 0 55 29v35l-12-6-11 7-11-7-12 6Z" fill="#fff8fc" stroke="#ff55ab" stroke-width="3"/><ellipse cx="24" cy="32" rx="6.5" ry="9" fill="#23152d"/><ellipse cx="40" cy="32" rx="6.5" ry="9" fill="#23152d"/><path d="M21.5 29.5l5 5M26.5 29.5l-5 5" stroke="#fff" stroke-width="4.5" stroke-linecap="round" opacity="0.35"/><path d="M21.5 29.5l5 5M26.5 29.5l-5 5" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M37.5 29.5l5 5M42.5 29.5l-5 5" stroke="#fff" stroke-width="4.5" stroke-linecap="round" opacity="0.35"/><path d="M37.5 29.5l5 5M42.5 29.5l-5 5" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M27 46q5 4 10 0" fill="none" stroke="#ff55ab" stroke-width="2.5" stroke-linecap="round"/></svg>`;
+const ghost = `<svg viewBox="0 0 64 72" aria-hidden="true"><path d="M9 59V29C9 0 55 0 55 29v35l-12-6-11 7-11-7-12 6Z" fill="var(--ghost-fill)" stroke="var(--ghost-stroke)" stroke-width="3"/><ellipse cx="24" cy="32" rx="6.5" ry="9" fill="var(--ghost-eye)"/><ellipse cx="40" cy="32" rx="6.5" ry="9" fill="var(--ghost-eye)"/><path d="M21.5 29.5l5 5M26.5 29.5l-5 5" stroke="var(--ghost-x)" stroke-width="4.5" stroke-linecap="round" opacity="0.35"/><path d="M21.5 29.5l5 5M26.5 29.5l-5 5" stroke="var(--ghost-x)" stroke-width="2" stroke-linecap="round"/><path d="M37.5 29.5l5 5M42.5 29.5l-5 5" stroke="var(--ghost-x)" stroke-width="4.5" stroke-linecap="round" opacity="0.35"/><path d="M37.5 29.5l5 5M42.5 29.5l-5 5" stroke="var(--ghost-x)" stroke-width="2" stroke-linecap="round"/><path d="M27 46q5 4 10 0" fill="none" stroke="var(--ghost-stroke)" stroke-width="2.5" stroke-linecap="round"/></svg>`;
 // Planet X mark, traced from the supplied logo file (white planet disc, hot
 // pink ring). Measured from the file: ring centre (418, 671), major axis
 // 262px at -25 degrees, minor axis 72px, ring colour #fc1692, disc radius
@@ -470,9 +523,34 @@ const ghost = `<svg viewBox="0 0 64 72" aria-hidden="true"><path d="M9 59V29C9 0
 // mark ships as this traced SVG instead of the raster file — and the
 // snapshot push route accepts UTF-8 files only, so no binary asset can ride
 // along. The "PLANET.X" lettering is HTML text, not part of the image.
-const planetXMark = `<svg viewBox="0 0 64 38" aria-hidden="true"><circle cx="33.7" cy="19" r="18.5" fill="#ffffff"/><ellipse cx="33.7" cy="19" rx="32.3" ry="8.9" fill="none" stroke="#fc1692" stroke-width="2.6" transform="rotate(-25 33.7 19)"/></svg>`;
+const planetXMark = `<svg viewBox="0 0 64 38" aria-hidden="true"><circle cx="33.7" cy="19" r="18.5" fill="var(--mark-disc)"/><ellipse cx="33.7" cy="19" rx="32.3" ry="8.9" fill="none" stroke="var(--mark-ring)" stroke-width="2.6" transform="rotate(-25 33.7 19)"/></svg>`;
+const themeIcons = {
+  light: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`,
+  dark: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+};
+// Theme state — dark default, persisted per browser. Applied to
+// documentElement so the CSS [data-theme="light"] block takes over.
+let theme: "dark" | "light" = "dark";
+function applyTheme() {
+  try {
+    const saved = localStorage.getItem("ghostpost-theme");
+    theme = saved === "light" ? "light" : "dark";
+  } catch {
+    theme = "dark";
+  }
+  document.documentElement.dataset.theme = theme;
+}
+function themeToggle() {
+  const next = theme === "dark" ? "light" : "dark";
+  return `<button type="button" class="theme-toggle" data-action="theme-toggle" aria-label="Switch to ${next} theme" title="Switch to ${next} theme">${themeIcons[theme]}</button>`;
+}
+function profileMenu() {
+  return `<div class="profile-menu" role="menu" aria-label="Account options"><div class="profile-menu-head"><strong>${escape(user?.name || "Account")}</strong><small>${escape(user?.email || "")}</small></div><button type="button" data-action="profile-settings" role="menuitem">Profile &amp; settings</button><button type="button" data-action="update-info" role="menuitem">Update info</button><button type="button" data-action="signout" role="menuitem">Sign out</button></div>`;
+}
 const dockIcons = {
+  home: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 4l8 7.5M6 10.5V20h12v-9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   next: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  draft: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`,
   sync: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   guide: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><text x="12" y="16.5" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">?</text></svg>`,
 };
@@ -550,9 +628,15 @@ function navigation() {
     href: string;
     activeView: View;
     action?: string;
+    navClass?: string;
   }[] = [
-    { label: "New Post", href: "#composer", activeView: "composer", action: "new" },
-    { label: "Scheduled", href: "#queue", activeView: "queue" },
+    { label: "Workshop", href: "#workshop", activeView: "workshop" },
+    {
+      label: "BUFFER",
+      href: "#buffer",
+      activeView: "buffer",
+      navClass: "buffer-nav",
+    },
     { label: "Drafts", href: "#composer", activeView: "composer" },
     { label: "History", href: "#history", activeView: "history" },
     { label: "Settings", href: "#settings", activeView: "settings" },
@@ -560,7 +644,7 @@ function navigation() {
   return items
     .map(
       (item) =>
-        `<a href="${item.href}"${item.action ? ` data-action="${item.action}"` : ""} ${view === item.activeView ? 'aria-current="page"' : ""}>${item.label}</a>`,
+        `<a href="${item.href}"${item.action ? ` data-action="${item.action}"` : ""}${item.navClass ? ` class="${item.navClass}"` : ""} ${view === item.activeView ? 'aria-current="page"' : ""}>${item.label}</a>`,
     )
     .join("");
 }
@@ -573,7 +657,14 @@ function timeline() {
     const key = dateKey(d.toISOString());
     const count = [...queue, ...history].filter(
       (post) => dateKey(post.sentAt || post.dueAt || post.createdAt) === key,
-    ).length;
+    ).length +
+      active(ws.drafts).filter(
+        (d) => d.plannedAt && dateKey(d.plannedAt) === key,
+      ).length +
+      active(ws.tasks).filter(
+        (t) =>
+          t.plannedAt && t.state === "scheduled" && dateKey(t.plannedAt) === key,
+      ).length;
     return `<button data-action="day" data-id="${key}" class="day ${selectedDay === key ? "selected" : ""}" aria-pressed="${selectedDay === key}"><span>${d.toLocaleDateString([], { weekday: "short" })}</span><strong>${d.getDate()}</strong><i class="${count ? "has-post" : ""}"></i></button>`;
   }).join("");
   const posts = [...queue, ...history]
@@ -608,10 +699,10 @@ function filtered(posts: Post[]) {
 }
 function postCard(post: Post, selectable = false) {
   const channel = channels.find((item) => item.id === post.channelId);
-  return `<article class="post-card"><div class="post-top"><div class="avatar">${escape(channel?.service?.slice(0, 2).toUpperCase() || "B")}</div><div><strong>${escape(channel?.name || post.channelId)}</strong><small>${escape(channel?.service || "Buffer")} · ${escape(date(post.sentAt || post.dueAt || post.createdAt))}</small></div>${badge(post.status, post.status === "error" ? "bad" : post.status === "sent" ? "good" : "")}</div><p class="post-text">${escape(post.text || "Media-only post")}</p>${mediaPreview(post)}<div class="actions">${selectable ? `<label class="check queue-select"><input type="checkbox" data-queue-select="${escape(post.id)}" ${queueSelected.has(post.id) ? "checked" : ""} aria-label="Select this post for bulk actions">Select</label>` : ""}${button("Adapt for destinations", "batch-post", `data-id="${escape(post.id)}"`, "primary")}${button("Single destination", "prepare-post", `data-id="${escape(post.id)}"`, "subtle")}${button("Copy text", "copy-post", `data-id="${escape(post.id)}"`, "text-button")}${link(post.externalLink, "View post")}</div></article>`;
+  return `<article class="post-card"><div class="post-top"><div class="avatar">${escape(channel?.service?.slice(0, 2).toUpperCase() || "B")}</div><div><strong>${escape(channel?.name || post.channelId)}</strong><small>${escape(channel?.service || "Buffer")} · ${escape(date(post.sentAt || post.dueAt || post.createdAt))}</small></div>${badge(post.status, post.status === "error" ? "bad" : post.status === "sent" ? "good" : "")}</div><p class="post-text">${escape(post.text || "Media-only post")}</p>${mediaPreview(post)}<div class="actions">${selectable ? `<label class="check queue-select"><input type="checkbox" data-queue-select="${escape(post.id)}" ${queueSelected.has(post.id) ? "checked" : ""} aria-label="Select this post for bulk actions">Select</label>` : ""}${button("Adapt for destinations", "batch-post", `data-id="${escape(post.id)}"`, "primary")}${button("Prepare", "prepare-post", `data-id="${escape(post.id)}"`, "subtle")}${button("Copy text", "copy-post", `data-id="${escape(post.id)}"`, "text-button")}${link(post.externalLink, "View post")}</div></article>`;
 }
 function taskCard(task: Item) {
-  return `<article class="task-card"><div class="section-row"><strong>${escape(task.destinationName)}</strong>${badge(task.state === "complete" ? "User-reported complete" : "Manual · pending", task.state === "complete" ? "good" : "")}</div><p>${escape(task.text?.slice(0, 180))}</p><small>${task.completedAt ? escape(date(task.completedAt)) : "Open the destination, publish manually, then confirm completion."}</small><div class="actions">${button("Open task", "open-task", `data-id="${escape(task.id)}"`, "subtle")}${button("Archive", "archive", `data-kind="tasks" data-id="${escape(task.id)}"`, "text-button")}</div></article>`;
+  return `<article class="task-card"><div class="section-row"><strong>${escape(task.destinationName)}</strong>${badge(task.state === "complete" ? "User-reported complete" : task.state === "scheduled" ? "Scheduled · " + date(task.plannedAt) : "Manual · pending", task.state === "complete" || task.state === "scheduled" ? "good" : "")}</div><p>${escape(task.text?.slice(0, 180))}</p><small>${task.completedAt ? escape(date(task.completedAt)) : task.state === "scheduled" ? "Reminder only — open the destination at the planned time and publish manually." : "Open the destination, publish manually, then confirm completion."}</small><div class="actions">${button("Open task", "open-task", `data-id="${escape(task.id)}"`, "subtle")}${button("Archive", "archive", `data-kind="tasks" data-id="${escape(task.id)}"`, "text-button")}</div></article>`;
 }
 function todayView() {
   const posts = [...queue, ...history].filter(
@@ -676,7 +767,16 @@ const platformOptions = (current: string) =>
     )
     .join("");
 function composerView() {
-  return `<div class="view-title"><div class="section-label">THOUGHT → DRAFT → DESTINATION</div><h1>Your drafts<span class="cyan">.</span></h1><p>Save a GhostPost draft, then adapt it for a manual destination.</p></div><form id="composer-form" class="panel"><div class="section-row"><h2>${editor.id ? "Edit draft" : "New draft"}</h2>${badge(dirty ? "Unsaved changes" : editor.id ? "Saved draft" : "Draft-first")}</div>${field("Draft title", "title", editor.title, 'required maxlength="120"')}<label>Content<textarea name="text" rows="8" required maxlength="10000" placeholder="What do you want to put out into the world?">${escape(editor.text)}</textarea></label><div class="section-row"><small id="char-count">${editor.text?.length || 0} / 10,000 characters</small><small>${user ? "Private draft · not published" : "Sign in to save this draft"}</small></div><details class="draft-options"><summary>Platform, campaign & reminder</summary><div class="form-grid"><label>Platform<select name="platform">${["general", "linkedin", "facebook", "reddit", "instagram", "threads", "bluesky", "twitter", "other"].map((p) => `<option ${editor.platform === p ? "selected" : ""}>${p}</option>`).join("")}</select></label>${field("Campaign / tags", "campaign", editor.campaign, 'maxlength="80"')}${field("Planning date (reminder only)", "plannedAt", localInput(editor.plannedAt), "", "datetime-local")}</div><p class="hint">Planning dates do not schedule publishing. Platform limits and media requirements must be checked at the destination.</p></details><div class="actions"><button class="primary" ${!user || busy ? "disabled" : ""}>${busy ? "Saving…" : "Save draft"}</button>${button("Copy text", "copy-editor", "", "subtle")}${button("New draft", "new", "", "text-button")}</div>${!user ? '<p class="hint">Sign in to save account-owned drafts.</p>' : ""}</form><details class="panel preview"><summary>Preview your draft</summary><p id="content-preview" class="post-text">${escape(editor.text || "Your words will appear here.")}</p></details><div class="section-row"><h2>Draft library</h2>${badge(active(ws.drafts).length + " drafts")}</div><label><span class="sr-only">Search drafts</span><input id="draft-search" type="search" placeholder="Search drafts by title, text or campaign…" value="${escape(search)}"></label>${
+  return `<div class="view-title"><div class="section-label">THOUGHT → DRAFT → DESTINATION</div><h1>Your drafts<span class="cyan">.</span></h1><p>Save a GhostPost draft, then adapt it for a manual destination.</p></div><form id="composer-form" class="panel"><div class="section-row"><h2>${editor.id ? "Edit draft" : "New draft"}</h2>${badge(dirty ? "Unsaved changes" : editor.id ? "Saved draft" : "Draft-first")}</div>${field("Draft title", "title", editor.title, 'required maxlength="120"')}<label>Content<textarea name="text" rows="8" required maxlength="10000" placeholder="What do you want to put out into the world?">${escape(editor.text)}</textarea></label><div class="section-row"><small id="char-count">${editor.text?.length || 0} / 10,000 characters</small><small>${user ? "Private draft · not published" : "Sign in to save this draft"}</small></div><details class="draft-options"><summary>Platform, campaign & reminder</summary><div class="form-grid"><label>Platform<select name="platform">${["general", "linkedin", "facebook", "reddit", "instagram", "threads", "bluesky", "twitter", "other"].map((p) => `<option ${editor.platform === p ? "selected" : ""}>${p}</option>`).join("")}</select></label>${field("Campaign / tags", "campaign", editor.campaign, 'maxlength="80"')}${field("Planning date (reminder only)", "plannedAt", localInput(editor.plannedAt), "", "datetime-local")}</div><p class="hint">Planning dates do not schedule publishing. Platform limits and media requirements must be checked at the destination.</p></details><div class="actions"><button class="primary" ${!user || busy ? "disabled" : ""}>${busy ? "Saving…" : "Save draft"}</button>${button("Copy text", "copy-editor", "", "subtle")}${button("New draft", "new", "", "text-button")}</div>${!user ? '<p class="hint">Sign in to save account-owned drafts.</p>' : ""}</form><details class="panel preview"><summary>Preview your draft</summary><p id="content-preview" class="post-text">${escape(editor.text || "Your words will appear here.")}</p></details>${(() => {
+    const scheduledDrafts = active(ws.drafts)
+      .filter((d) => d.plannedAt)
+      .sort((a, b) => (a.plannedAt || "").localeCompare(b.plannedAt || ""));
+    const scheduledTasks = active(ws.tasks)
+      .filter((t) => t.plannedAt && t.state === "scheduled")
+      .sort((a, b) => (a.plannedAt || "").localeCompare(b.plannedAt || ""));
+    if (!scheduledDrafts.length && !scheduledTasks.length) return "";
+    return `<section class="panel scheduled-panel"><div class="section-row"><h2>Scheduled reminders</h2>${badge(scheduledDrafts.length + scheduledTasks.length + " scheduled")}</div><p class="hint">Reminder only — GhostPost does not publish for you. Open the item when the time comes and publish it yourself.</p>${scheduledDrafts.map((d) => `<article class="post-card"><div class="section-row"><h3>${escape(d.title)}</h3>${badge("Scheduled · " + date(d.plannedAt), "good")}</div><p class="post-text">${escape(d.text?.slice(0, 160))}</p><div class="actions">${button("Edit", "edit-draft", `data-id="${escape(d.id)}"`, "subtle")}${button("Post now", "prepare-draft", `data-id="${escape(d.id)}"`, "subtle")}</div></article>`).join("")}${scheduledTasks.map(taskCard).join("")}</section>`;
+  })()}<div class="section-row"><h2>Draft library</h2>${badge(active(ws.drafts).length + " drafts")}</div><label><span class="sr-only">Search drafts</span><input id="draft-search" type="search" placeholder="Search drafts by title, text or campaign…" value="${escape(search)}"></label>${
     active(ws.drafts)
       .filter((d) =>
         [d.title, d.text, d.campaign]
@@ -687,7 +787,7 @@ function composerView() {
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
       .map(
         (d) =>
-          `<article class="post-card"><div class="section-row"><h3>${escape(d.title)}</h3>${badge(d.campaign || "GhostPost")}${d.sourcePostId ? badge("Buffer source", "good") : ""}</div><p class="post-text">${escape(d.text?.slice(0, 240))}</p><small>${escape(d.platform)} · ${d.plannedAt ? "Planned " + escape(date(d.plannedAt)) : "Unscheduled"}</small><div class="actions">${button("Edit", "edit-draft", `data-id="${escape(d.id)}"`, "subtle")}${button("Cross-post", "prepare-draft", `data-id="${escape(d.id)}"`, "subtle")}${button("Duplicate", "duplicate", `data-id="${escape(d.id)}"`, "text-button")}${button("Archive", "archive", `data-kind="drafts" data-id="${escape(d.id)}"`, "text-button")}</div></article>`,
+          `<article class="post-card"><div class="section-row"><h3>${escape(d.title)}</h3>${badge(d.campaign || "GhostPost")}${d.plannedAt ? badge("Scheduled · " + date(d.plannedAt), "good") : ""}${d.sourcePostId ? badge("Buffer source", "good") : ""}</div><p class="post-text">${escape(d.text?.slice(0, 240))}</p><small>${escape(d.platform)} · ${d.plannedAt ? "Planned " + escape(date(d.plannedAt)) : "Unscheduled"}</small><div class="actions">${button("Edit", "edit-draft", `data-id="${escape(d.id)}"`, "subtle")}${button("Cross-post", "prepare-draft", `data-id="${escape(d.id)}"`, "subtle")}${button("Duplicate", "duplicate", `data-id="${escape(d.id)}"`, "text-button")}${button("Archive", "archive", `data-kind="drafts" data-id="${escape(d.id)}"`, "text-button")}</div></article>`,
       )
       .join("") ||
     noData(
@@ -695,6 +795,33 @@ function composerView() {
       "Saved drafts will appear here. They remain separate from Buffer drafts.",
     )
   }`;
+}
+const workshopIdeas: { label: string; starter: string }[] = [
+  { label: "Announcement", starter: "Big news: " },
+  { label: "Behind the scenes", starter: "Behind the scenes: " },
+  { label: "Question", starter: "Quick question for you: " },
+  { label: "Link share", starter: "Worth a read: " },
+  { label: "Milestone", starter: "We just hit " },
+  { label: "Tip", starter: "Quick tip: " },
+];
+// Per-card schedule datetime for the BUFFER view (kept in memory so the
+// value survives re-renders while the user types elsewhere).
+const bufferScheduleAt = new Map<string, string>();
+function workshopView() {
+  return `<div class="view-title"><div class="section-label">THINK IT THROUGH FIRST</div><h1>Workshop<span class="pink">.</span></h1><p>A scratchpad for new posts. Start from a quick idea, write it in your own words — nothing here touches Buffer.</p></div><section class="panel workshop-panel"><div class="workshop-ghost" aria-hidden="true">${ghost}</div><div class="workshop-ideas"><span class="section-label">QUICK IDEAS</span><div class="actions">${workshopIdeas.map((idea) => button(idea.label, "workshop-idea", `data-id="${escape(idea.label)}"`, "subtle")).join("")}</div></div><form id="workshop-form"><div class="section-row"><h2>${workshopEditor.id ? "Edit workshop draft" : "New post"}</h2>${badge(workshopDirty ? "Unsaved changes" : "Scratchpad")}</div>${field("Title", "title", workshopEditor.title, 'maxlength="120"')}<label>Content<textarea name="text" rows="8" required maxlength="10000" placeholder="What do you want to put out into the world?">${escape(workshopEditor.text)}</textarea></label><div class="section-row"><small id="workshop-char-count">${workshopEditor.text?.length || 0} / 10,000 characters</small><small>Private · not published</small></div><div class="form-grid"><label>Platform<select name="platform">${["general", "linkedin", "facebook", "reddit", "instagram", "threads", "bluesky", "twitter", "other"].map((p) => `<option ${workshopEditor.platform === p ? "selected" : ""}>${p}</option>`).join("")}</select></label>${field("Reminder date (optional)", "plannedAt", localInput(workshopEditor.plannedAt), "", "datetime-local")}</div><p class="hint">Post now opens the manual publish flow. Schedule saves a reminder only — GhostPost does not publish for you. Save to drafts keeps it here for further editing.</p><div class="actions">${button("Post now", "workshop-post-now", !user || busy || !workshopEditor.text?.trim() ? "disabled" : "", "primary")}${button("Schedule", "workshop-schedule", !user || busy || !workshopEditor.text?.trim() ? "disabled" : "", "subtle")}${button("Save to drafts", "workshop-save-draft", !user || busy ? "disabled" : "", "subtle")}${button("Clear", "workshop-clear", "", "text-button")}</div>${!user ? '<p class="hint">Sign in to save workshop drafts to your account.</p>' : ""}</form></section>`;
+}
+function bufferCard(post: Post) {
+  const scheduleValue =
+    bufferScheduleAt.get(post.id) || localInput(post.dueAt || "");
+  return `<div class="buffer-card">${postCard(post)}<div class="buffer-card-actions"><label>Reminder date<input type="datetime-local" data-schedule-at="${escape(post.id)}" value="${escape(scheduleValue)}"></label><div class="actions">${button("Save to drafts", "buffer-draft", `data-id="${escape(post.id)}"`, "subtle")}${button("Schedule", "buffer-schedule", `data-id="${escape(post.id)}"`, "subtle")}${button("Post now", "buffer-post-now", `data-id="${escape(post.id)}"`, "primary")}</div><p class="hint">Schedule saves a reminder only — GhostPost does not publish for you.</p></div></div>`;
+}
+function bufferView() {
+  const posts = [...filtered(queue), ...filtered(history)].sort(
+    (a, b) =>
+      new Date(b.sentAt || b.dueAt || b.createdAt).getTime() -
+      new Date(a.sentAt || a.dueAt || a.createdAt).getTime(),
+  );
+  return `<div class="view-title"><div class="section-label">EVERYTHING BUFFER HOLDS</div><h1>Buffer<span class="pink">.</span></h1><p>Every loaded Buffer post as its own card, with its picture and media. Search or filter, then save it, schedule a reminder, or prepare it by hand.</p></div>${filters()}<div class="actions">${button(busy ? "Refreshing…" : "Refresh Buffer", "sync", busy || !linked ? "disabled" : "", "subtle")}${button("View grouped campaigns", "queue", "", "subtle")}</div>${posts.length ? posts.map(bufferCard).join("") : noData("No Buffer posts loaded", linked ? "Nothing matches these filters in the loaded pages." : "Connect Buffer and refresh to load your posts.")}${queueCursor ? button("Load more queue records", "more-queue", busy ? "disabled" : "", "subtle wide") : ""}${historyCursor ? button("Load more history", "more-history", busy ? "disabled" : "", "subtle wide") : ""}`;
 }
 function historyView() {
   const posts = filtered(history);
@@ -766,7 +893,7 @@ function settingsView() {
     (kind) =>
       ws[kind].filter((item) => item.archived).map((item) => ({ kind, item })),
   );
-  return `<div class="view-title"><div class="section-label">YOUR WORKSPACE, YOUR RULES</div><h1>Settings<span class="cyan">.</span></h1></div><section class="panel"><div class="section-row"><h2>Buffer connection</h2>${badge(linked ? (reconnect ? "Reconnect needed" : "Linked") : "Not linked", linked && !reconnect ? "good" : "")}</div><p>${escape(user?.email || user?.name || "Sign in to use a private GhostPost workspace.")}</p><small>Connected: ${connectedAt ? escape(date(connectedAt)) : "Not connected"}</small>${accountId ? `<p class="hint">Buffer account: ${escape(accountId)}</p>` : ""}${readonlyNote}${!configured ? bufferSetup() : ""}<div class="actions">${configured ? button(linked ? "Reconnect Buffer" : "Connect Buffer", "connect", busy ? "disabled" : "", "primary") : button("Check setup again", "check-setup", busy ? "disabled" : "", "subtle")}${button("Refresh channels", "sync", busy || !linked ? "disabled" : "", "subtle")}${linked ? button("Disconnect", "disconnect", busy ? "disabled" : "", "danger-button") : ""}${user ? button("Sign out", "signout", "", "text-button") : ""}</div>${organizations.length > 1 ? `<label>Buffer organization<select id="org">${organizations.map((org) => `<option value="${escape(org.id)}" ${org.id === organizationId ? "selected" : ""}>${escape(org.name)}</option>`).join("")}</select></label>` : ""}<p class="hint">Last successful sync: ${lastSync ? escape(date(lastSync)) : "Not synced yet"}. ${escape(syncError)}</p></section><section class="panel"><h2>Channels</h2>${channels.length ? channels.map((ch) => `<div class="channel"><span class="avatar">${url(ch.avatar) ? `<img src="${escape(url(ch.avatar))}" alt="" referrerpolicy="no-referrer" loading="lazy">` : escape(ch.service.slice(0, 2).toUpperCase())}</span><div><strong>${escape(ch.name)}</strong><small>${escape(ch.service)} · ${escape(ch.timezone)}</small></div>${badge(ch.isDisconnected ? "Disconnected" : ch.isLocked ? "Locked" : ch.isQueuePaused ? "Queue paused" : "Connected", ch.isDisconnected || ch.isLocked ? "bad" : "good")}<small>${ch.canScheduleInBuffer ? "Scheduling allowed in Buffer" : "Scheduling unavailable"}</small></div>`).join("") : '<p class="quiet">No channels loaded. Refresh after connecting Buffer.</p>'}</section><section class="panel"><h2>Manual destinations</h2><p>Reddit, personal profiles, communities, or any HTTPS destination. GhostPost never logs in to these sites for you.</p>${active(
+  return `<div class="view-title"><div class="section-label">YOUR WORKSPACE, YOUR RULES</div><h1>Settings<span class="cyan">.</span></h1></div><section class="panel" id="profile-panel"><div class="section-row"><h2>Profile</h2>${badge(user ? "Signed in" : "Signed out", user ? "good" : "")}</div>${user ? `<form id="profile-form"><div class="form-grid">${field("Display name", "name", user.name || "", 'required maxlength="100"')}${field("Email", "email", user.email || "", "readonly", "email")}</div><p class="hint">Your display name shows in the header. Email is set by your sign-in provider — manage it in your Google account.</p><div class="actions"><button class="primary" ${busy ? "disabled" : ""}>Save name</button><a class="button subtle" href="https://myaccount.google.com/profile" target="_blank" rel="noopener noreferrer">Manage in your Google account ↗</a></div></form>` : "<p>Sign in to see your profile.</p>"}</section><section class="panel"><div class="section-row"><h2>Buffer connection</h2>${badge(linked ? (reconnect ? "Reconnect needed" : "Linked") : "Not linked", linked && !reconnect ? "good" : "")}</div><p>${escape(user?.email || user?.name || "Sign in to use a private GhostPost workspace.")}</p><small>Connected: ${connectedAt ? escape(date(connectedAt)) : "Not connected"}</small>${accountId ? `<p class="hint">Buffer account: ${escape(accountId)}</p>` : ""}${readonlyNote}${!configured ? bufferSetup() : ""}<div class="actions">${configured ? button(linked ? "Reconnect Buffer" : "Connect Buffer", "connect", busy ? "disabled" : "", "primary") : button("Check setup again", "check-setup", busy ? "disabled" : "", "subtle")}${button("Refresh channels", "sync", busy || !linked ? "disabled" : "", "subtle")}${linked ? button("Disconnect", "disconnect", busy ? "disabled" : "", "danger-button") : ""}${user ? button("Sign out", "signout", "", "text-button") : ""}</div>${organizations.length > 1 ? `<label>Buffer organization<select id="org">${organizations.map((org) => `<option value="${escape(org.id)}" ${org.id === organizationId ? "selected" : ""}>${escape(org.name)}</option>`).join("")}</select></label>` : ""}<p class="hint">Last successful sync: ${lastSync ? escape(date(lastSync)) : "Not synced yet"}. ${escape(syncError)}</p></section><section class="panel"><h2>Channels</h2>${channels.length ? channels.map((ch) => `<div class="channel"><span class="avatar">${url(ch.avatar) ? `<img src="${escape(url(ch.avatar))}" alt="" referrerpolicy="no-referrer" loading="lazy">` : escape(ch.service.slice(0, 2).toUpperCase())}</span><div><strong>${escape(ch.name)}</strong><small>${escape(ch.service)} · ${escape(ch.timezone)}</small></div>${badge(ch.isDisconnected ? "Disconnected" : ch.isLocked ? "Locked" : ch.isQueuePaused ? "Queue paused" : "Connected", ch.isDisconnected || ch.isLocked ? "bad" : "good")}<small>${ch.canScheduleInBuffer ? "Scheduling allowed in Buffer" : "Scheduling unavailable"}</small></div>`).join("") : '<p class="quiet">No channels loaded. Refresh after connecting Buffer.</p>'}</section><section class="panel"><h2>Manual destinations</h2><p>Reddit, personal profiles, communities, or any HTTPS destination. GhostPost never logs in to these sites for you.</p>${active(
     ws.destinations,
   )
     .map(
@@ -779,7 +906,13 @@ function settingsView() {
 }
 function preparePanel() {
   if (!prepare) return "";
-  const dest = ws.destinations.find((d) => d.id === prepare!.destinationId);
+  const available = active(ws.destinations).filter(
+    (d) => d.active !== false,
+  );
+  const selected = available.filter((d) => prepareDestinationIds.has(d.id));
+  // Guidance shows the first selected destination (or the first available
+  // one as a preview before anything is checked).
+  const dest = selected[0] || available[0];
   // Same prefill as the batch dialog: the stored URL goes through
   // shareLaunch, so a Reddit/Threads/Pinterest destination opens prefilled
   // here too instead of as a bare link.
@@ -791,18 +924,14 @@ function preparePanel() {
         firstImageMediaUrl(taskSourcePost),
       )
     : null;
-  return `<dialog open id="manual-dialog" aria-labelledby="manual-title"><div class="section-row"><div><span class="section-label">THE HUMAN LAST MILE</span><h2 id="manual-title">Prepare a cross-post</h2></div>${button("Close", "close-prepare", 'aria-label="Close manual cross-post"', "subtle")}</div><p class="hint">1. Review → 2. Copy → 3. Open destination → 4. Publish manually → 5. Return and mark complete.</p>${message ? `<div class="notice" role="alert">${escape(message)}</div>` : ""}${taskSourcePost ? mediaPreview(taskSourcePost) : prepare.sourcePostId ? '<p class="hint">Source media will load when Buffer is connected.</p>' : ""}<form id="manual-form"><div class="dest-listbox-wrap"><span class="dest-listbox-label" id="dest-listbox-label">Destination</span><div class="dest-listbox" role="listbox" aria-labelledby="dest-listbox-label" tabindex="0">${ws.destinations
-    .filter(
-      (d) =>
-        (!d.archived && d.active !== false) || d.id === prepare!.destinationId,
-    )
+  return `<dialog open id="manual-dialog" aria-labelledby="manual-title"><div class="section-row"><div><span class="section-label">THE HUMAN LAST MILE</span><h2 id="manual-title">Prepare a cross-post</h2></div>${button("Close", "close-prepare", 'aria-label="Close manual cross-post"', "subtle")}</div><p class="hint">1. Review → 2. Check every destination → 3. Copy → 4. Open destinations → 5. Publish manually → 6. Return and mark complete.</p>${message ? `<div class="notice" role="alert">${escape(message)}</div>` : ""}${taskSourcePost ? mediaPreview(taskSourcePost) : prepare.sourcePostId ? '<p class="hint">Source media will load when Buffer is connected.</p>' : ""}<form id="manual-form"><div class="dest-checklist-wrap"><span class="dest-listbox-label" id="dest-checklist-label">Destinations — check all that apply</span><div class="dest-checklist" role="group" aria-labelledby="dest-checklist-label">${available
     .map(
       (d) =>
-        `<button type="button" role="option" aria-selected="${d.id === prepare!.destinationId}" data-action="prepare-destination" data-id="${escape(d.id)}" class="dest-option${d.id === prepare!.destinationId ? " selected" : ""}"><span class="dest-icon" aria-hidden="true">${destinationIcon(d.platform || "Custom")}</span><span>${escape(d.name)}</span><small>${escape(d.platform)}</small></button>`,
+        `<label class="check dest-option${prepareDestinationIds.has(d.id) ? " selected" : ""}"><input type="checkbox" data-prepare-dest="${escape(d.id)}" ${prepareDestinationIds.has(d.id) ? "checked" : ""}><span class="dest-icon" aria-hidden="true">${destinationIcon(d.platform || "Custom")}</span><span>${escape(d.name)}</span><small>${escape(d.platform)}</small></label>`,
     )
     .join(
       "",
-    )}</div></div>${!active(ws.destinations).length ? `<p>Add a destination in Settings first.</p>${button("Open Settings", "destinations", "", "subtle")}` : ""}${dest ? `<div class="notice"><strong>${escape(dest.format || "Destination guidance")}</strong><p>${escape(dest.instructions || "Review this destination’s current posting rules before publishing.")}</p><small>${escape(dest.notes)}</small></div>` : ""}<label>Destination-specific copy<textarea name="text" rows="7" required maxlength="10000">${escape(prepare.text)}</textarea></label><small id="manual-count">${prepare.text?.length || 0} characters</small>${field("Published URL (optional)", "resultUrl", prepare.resultUrl, 'maxlength="2048"', "url")}<label>Completion notes<textarea name="notes" rows="2" maxlength="2000">${escape(prepare.notes)}</textarea></label><div class="actions">${button("Copy caption", "copy-task", "", "subtle")}${launch ? button(launch.prefilled ? "Open prefilled composer ↗" : "Open posting page ↗", "prepare-open", "", "subtle") : link(launchUrl, "Open destination")}<button class="primary" ${busy || !user ? "disabled" : ""}>Save manual task</button></div>${prepare.id ? `<div class="completion"><label class="check"><input type="checkbox" name="confirmed" id="manual-confirm"> I published this myself and want to record completion.</label>${button(prepare.state === "complete" ? "Reopen task" : "Mark complete", "complete-task", busy ? "disabled" : "", "subtle")}<p class="hint">Completion is your report, not confirmation from the social platform.</p></div>` : '<p class="hint">Save this task before recording completion.</p>'}</form></dialog><div class="modal-backdrop"></div>`;
+    )}</div></div>${!available.length ? `<p>Add a destination in Settings first.</p>${button("Open Settings", "destinations", "", "subtle")}` : ""}${dest ? `<div class="notice"><strong>${escape(dest.format || "Destination guidance")}</strong><p>${escape(dest.instructions || "Review this destination’s current posting rules before publishing.")}</p><small>${escape(dest.notes)}</small></div>` : ""}<label>Destination-specific copy<textarea name="text" rows="7" required maxlength="10000">${escape(prepare.text)}</textarea></label><small id="manual-count">${prepare.text?.length || 0} characters</small>${field("Published URL (optional)", "resultUrl", prepare.resultUrl, 'maxlength="2048"', "url")}<label>Completion notes<textarea name="notes" rows="2" maxlength="2000">${escape(prepare.notes)}</textarea></label><div class="actions">${button("Copy caption", "copy-task", "", "subtle")}${launch ? button(selected.length > 1 ? `Open ${selected.length} selected ↗` : launch.prefilled ? "Open prefilled composer ↗" : "Open posting page ↗", "prepare-open", "", "subtle") : link(launchUrl, "Open destination")}<button class="primary" ${busy || !user ? "disabled" : ""}>Save ${selected.length > 1 ? selected.length + " " : ""}manual task${selected.length === 1 ? "" : "s"}</button></div>${prepare.id ? `<div class="completion"><label class="check"><input type="checkbox" name="confirmed" id="manual-confirm"> I published this myself and want to record completion.</label>${button(prepare.state === "complete" ? "Reopen task" : "Mark complete", "complete-task", busy ? "disabled" : "", "subtle")}<p class="hint">Completion is your report, not confirmation from the social platform.</p></div>` : '<p class="hint">Save this task before recording completion.</p>'}</form></dialog><div class="modal-backdrop"></div>`;
 }
 function insightsPanel() {
   const pending = active(ws.tasks).filter((t) => t.state !== "complete").length;
@@ -813,14 +942,14 @@ function insightsPanel() {
   return `<aside class="insights" aria-label="Mission intelligence"><span class="section-label">✦ LIVE INTELLIGENCE</span><h2>Signal check<span class="cyan">.</span></h2><div class="health"><span class="dot ${linked && !reconnect ? "healthy" : "danger"}"></span><strong>${linked && !reconnect ? "Buffer linked" : reconnect ? "Reconnect needed" : "Buffer offline"}</strong><small>${lastSync ? "Last sync " + escape(date(lastSync)) : "No verified sync yet"}</small></div><div class="metric-grid"><div><strong>${channels.length}</strong><span>Channels loaded</span></div><div><strong>${queue.length}</strong><span>Queue loaded</span></div><div><strong>${pending}</strong><span>Manual pending</span></div><div><strong>${completed}</strong><span>User-completed</span></div></div><div class="panel inset"><h3>Next signal</h3>${next ? `<p>${escape((next.text || "").slice(0, 125))}</p>${button("Prepare next ↗", "next-buffer", "", "primary")}` : `<p>${linked ? "Refresh your queue to find the next post." : "Connect Buffer to activate your publishing radar."}</p>`}</div><div class="footnote"><span class="dot"></span><p>Real Buffer data only. Manual completions are user-reported.</p></div></aside>`;
 }
 function dock() {
-  return `<div class="smart-dock" role="toolbar" aria-label="Quick actions">${dockButton(dockIcons.next, "Next post", "next-buffer", (!linked || !queue.length ? "disabled " : "") + 'aria-label="Prepare next Buffer post"', "dock-primary")}${dockButton(dockIcons.sync, "Sync", "sync", (!linked || busy ? "disabled " : "") + 'aria-label="Sync Buffer"')}${dockButton(dockIcons.guide, "Guide", "coach-open", 'aria-label="Open guide"')}</div>`;
+  return `<div class="smart-dock" role="toolbar" aria-label="Quick actions">${dockButton(dockIcons.home, "Home", "today", 'aria-label="Go home"')}${dockButton(dockIcons.next, "Next post", "next-buffer", (!linked || !queue.length ? "disabled " : "") + 'aria-label="Prepare next Buffer post"', "dock-primary")}${dockButton(dockIcons.draft, "Draft", "new", 'aria-label="Write a draft"')}${dockButton(dockIcons.sync, "Sync", "sync", (!linked || busy ? "disabled " : "") + 'aria-label="Sync Buffer"')}${dockButton(dockIcons.guide, "Guide", "coach-open", 'aria-label="Open guide"')}</div>`;
 }
 function render() {
   if (booting) return;
   const focus = document.activeElement as HTMLInputElement | null;
   const focusId = focus?.id;
   const selection = focus?.selectionStart;
-  app.innerHTML = `<header class="topbar"><a href="#today" class="wordmark"><span class="brand-ghost">${ghost}</span><span>Ghost<span class="pink">Post</span><small>by planet.X <b>✕</b> <i>v0.4.0 · alpha</i></small></span></a><nav aria-label="Workspace">${navigation()}</nav><div class="account">${badge(linked ? "Buffer connected" : configured ? "Buffer not connected" : "Buffer setup needed", linked ? "good" : "")}${button(user ? escape(user.name?.split(" ")[0] || "Account") : "Sign in", user ? "account" : "signin", busy ? "disabled" : "", "subtle")}</div><a class="planetx-link" href="https://www.planet-x.co/apps" target="_blank" rel="noopener noreferrer" aria-label="planet.X App Lab — try more apps from planet.X"><span class="planetx-mark" aria-hidden="true">${planetXMark}</span><span class="planetx-word">planet<span class="pink">.X</span><small>App Lab</small></span></a></header>${!user ? `<div class="signin-banner"><span><strong>Your publishing flow starts here.</strong> Sign in for private drafts, destinations and Buffer activity.</span>${button("Sign in to GhostPost", "signin", busy ? "disabled" : "", "primary")}</div>` : ""}${message ? `<div class="alert" role="alert"><span>${escape(message)}</span>${button("Dismiss", "dismiss", "", "text-button")}</div>` : ""}${!navigator.onLine ? '<div class="alert">You’re offline. Keep this page open to preserve unsaved text. Saving and Buffer sync need a connection.</div>' : ""}<div class="workspace">${timeline()}<main id="main" tabindex="-1">${{ today: todayView, queue: queueView, composer: composerView, history: historyView, settings: settingsView }[view]()}</main>${insightsPanel()}</div>${dock()}${preparePanel()}${batchPanel()}${coachPanel()}`;
+  app.innerHTML = `<header class="topbar"><a href="#today" class="wordmark"><span class="brand-ghost">${ghost}</span><span>Ghost<span class="pink">Post</span><small>by planet.X <b>✕</b> <i>v0.4.0 · alpha</i></small></span></a><nav aria-label="Workspace">${navigation()}</nav><div class="account">${badge(linked ? "Buffer connected" : configured ? "Buffer not connected" : "Buffer setup needed", linked ? "good" : "")}<div class="profile-menu-wrap">${button(user ? escape(user.name?.split(" ")[0] || "Account") : "Sign in", user ? "profile-menu" : "signin", busy ? "disabled" : "", "subtle")}${profileMenuOpen && user ? profileMenu() : ""}</div>${themeToggle()}</div><a class="planetx-link" href="https://www.planet-x.co/apps" target="_blank" rel="noopener noreferrer" aria-label="planet.X App Lab — try more apps from planet.X"><span class="planetx-mark" aria-hidden="true">${planetXMark}</span><span class="planetx-word">planet<span class="pink">.X</span><small>App Lab</small></span></a></header>${!user ? `<div class="signin-banner"><span><strong>Your publishing flow starts here.</strong> Sign in for private drafts, destinations and Buffer activity.</span>${button("Sign in to GhostPost", "signin", busy ? "disabled" : "", "primary")}</div>` : ""}${message ? `<div class="alert" role="alert"><span>${escape(message)}</span>${button("Dismiss", "dismiss", "", "text-button")}</div>` : ""}${!navigator.onLine ? '<div class="alert">You’re offline. Keep this page open to preserve unsaved text. Saving and Buffer sync need a connection.</div>' : ""}<div class="workspace">${timeline()}<main id="main" tabindex="-1">${{ today: todayView, queue: queueView, composer: composerView, history: historyView, settings: settingsView, workshop: workshopView, buffer: bufferView }[view]()}</main>${insightsPanel()}</div>${dock()}${preparePanel()}${batchPanel()}${coachPanel()}`;
   if (
     focusId &&
     [
@@ -948,6 +1077,10 @@ async function verifyAccount() {
     history = [];
     editor = { id: "", title: "", text: "" };
     prepare = null;
+    prepareDestinationIds = new Set();
+    profileMenuOpen = false;
+    workshopEditor = { id: "", title: "", text: "", platform: "general" };
+    workshopDirty = false;
     dirty = false;
     app.innerHTML =
       '<main class="boot" role="status">Account changed. Restoring your workspace…</main>';
@@ -1001,15 +1134,20 @@ function openPrepare(item: Item, ref: string) {
     sourceAssetKeys: item.sourceAssetKeys,
     notes: "",
     resultUrl: "",
-    destinationId: "",
+    destinationId: item.destinationId || "",
   };
+  prepareDestinationIds = new Set(
+    item.destinationId ? [item.destinationId] : [],
+  );
   render();
   const selectedOption = document.querySelector<HTMLElement>(
-    "#manual-form .dest-option.selected",
+    "#manual-form .dest-option.selected input",
   );
   if (selectedOption) selectedOption.focus();
   else
-    document.querySelector<HTMLElement>("#manual-form .dest-listbox")?.focus();
+    document
+      .querySelector<HTMLElement>("#manual-form .dest-checklist")
+      ?.focus();
 }
 async function saveDraft() {
   editor = await save("drafts", {
@@ -1037,6 +1175,25 @@ app.addEventListener("input", (event) => {
       ...destinationEditor,
       [target.name]: target.type === "checkbox" ? target.checked : target.value,
     };
+  if (form === "workshop-form") {
+    workshopEditor = { ...workshopEditor, [target.name]: target.value };
+    workshopDirty = true;
+    const count = document.getElementById("workshop-char-count");
+    if (count)
+      count.textContent = `${workshopEditor.text?.length || 0} / 10,000 characters · unsaved`;
+    // The action buttons are rendered disabled until there is text; typing
+    // does not re-render (that would steal focus), so flip them in place.
+    const hasText = !!workshopEditor.text?.trim();
+    for (const action of ["workshop-post-now", "workshop-schedule"]) {
+      const button = document.querySelector<HTMLButtonElement>(
+        `[data-action="${action}"]`,
+      );
+      if (button) button.disabled = !user || busy || !hasText;
+    }
+  }
+  if (target.dataset.scheduleAt) {
+    bufferScheduleAt.set(target.dataset.scheduleAt, target.value);
+  }
   if (target.dataset.batchCopy) {
     batchText[target.dataset.batchCopy] = target.value;
     batchDirty = true;
@@ -1105,6 +1262,27 @@ app.addEventListener("change", (event) => {
     batchSelected = target.checked
       ? [...new Set([...batchSelected, target.dataset.batchSelect])]
       : batchSelected.filter((x) => x !== target.dataset.batchSelect);
+  if (target.dataset.prepareDest) {
+    // Multi-destination selection for the prepare dialog: toggle the set,
+    // keep prepare.destinationId on the first selected (the completion
+    // flow stays per-task), re-render so the Save/Open labels and the
+    // guidance notice follow the selection, then restore focus.
+    const destId = target.dataset.prepareDest;
+    target.checked
+      ? prepareDestinationIds.add(destId)
+      : prepareDestinationIds.delete(destId);
+    if (prepare) {
+      const first = [...prepareDestinationIds][0] || "";
+      prepare = { ...prepare, destinationId: first };
+    }
+    render();
+    document
+      .querySelector<HTMLElement>(
+        `[data-prepare-dest="${CSS.escape(destId)}"]`,
+      )
+      ?.focus();
+    return;
+  }
   if (target.id === "channel-filter") {
     channelFilter = target.value;
     render();
@@ -1115,10 +1293,6 @@ app.addEventListener("change", (event) => {
   }
   if (target.id === "day-picker") {
     selectedDay = target.value;
-    render();
-  }
-  if (target.name === "destinationId" && prepare) {
-    prepare.destinationId = target.value;
     render();
   }
   if (target.id === "org")
@@ -1140,8 +1314,24 @@ app.addEventListener("submit", (event) => {
   event.preventDefault();
   const form = event.target as HTMLFormElement;
   if (!form.reportValidity()) return;
+  // Read the profile name now: run() re-renders before the action, which
+  // would wipe the typed value out of the re-created input.
+  const profileName =
+    form.id === "profile-form"
+      ? String(
+          document.querySelector<HTMLInputElement>(
+            '#profile-form input[name="name"]',
+          )?.value || "",
+        ).trim()
+      : "";
   void run(async () => {
     if (form.id === "composer-form") await saveDraft();
+    if (form.id === "profile-form") {
+      if (!profileName) throw new Error("Enter a display name.");
+      await auth.updateName(profileName);
+      if (user) user = { ...user, name: profileName };
+      toast("Display name updated.");
+    }
     if (form.id === "destination-form") {
       await save("destinations", destinationEditor);
       destinationEditor = {
@@ -1153,14 +1343,34 @@ app.addEventListener("submit", (event) => {
       toast("Destination saved.");
     }
     if (form.id === "manual-form" && prepare) {
-      const dest = ws.destinations.find((d) => d.id === prepare!.destinationId);
-      if (!dest) throw new Error("Select a destination.");
-      prepare = await save("tasks", {
-        ...prepare,
-        destinationName: dest.name,
-        destinationUrl: dest.url,
-      });
-      toast("Manual task saved. No content was published.");
+      const selected = active(ws.destinations).filter((d) =>
+        prepareDestinationIds.has(d.id),
+      );
+      if (!selected.length)
+        throw new Error("Select at least one destination.");
+      let lastSaved: Item | null = null;
+      for (const dest of selected) {
+        const existing = ws.tasks.find(
+          (t) =>
+            t.contentRef === prepare!.contentRef &&
+            t.destinationId === dest.id &&
+            t.state !== "complete" &&
+            !t.archived,
+        );
+        lastSaved = await save("tasks", {
+          ...prepare,
+          id:
+            existing?.id ||
+            (selected.length === 1 ? prepare.id : ""),
+          destinationId: dest.id,
+          destinationName: dest.name,
+          destinationUrl: dest.url,
+        });
+      }
+      prepare = lastSaved;
+      toast(
+        `Saved ${selected.length} manual task${selected.length === 1 ? "" : "s"}. No content was published.`,
+      );
     }
   });
 });
@@ -1221,6 +1431,169 @@ app.addEventListener("click", (event) => {
   const id = target.dataset.id;
   const kind = target.dataset.kind as "drafts" | "destinations" | "tasks";
   const post = [...queue, ...history].find((item) => item.id === id);
+  if (action === "theme-toggle") {
+    theme = theme === "dark" ? "light" : "dark";
+    try {
+      localStorage.setItem("ghostpost-theme", theme);
+    } catch {
+      /* Theme preference is optional. */
+    }
+    document.documentElement.dataset.theme = theme;
+    render();
+    return;
+  }
+  if (action === "profile-menu") {
+    profileMenuOpen = !profileMenuOpen;
+    render();
+    return;
+  }
+  if (action === "profile-settings") {
+    profileMenuOpen = false;
+    navigate("settings");
+    return;
+  }
+  if (action === "update-info") {
+    profileMenuOpen = false;
+    navigate("settings");
+    document
+      .getElementById("profile-panel")
+      ?.scrollIntoView?.({ behavior: "auto", block: "center" });
+    return;
+  }
+  if (action === "workshop-idea") {
+    const idea = workshopIdeas.find((x) => x.label === id);
+    if (!idea) return;
+    workshopEditor = {
+      ...workshopEditor,
+      text: workshopEditor.text?.trim()
+        ? workshopEditor.text + "\n" + idea.starter
+        : idea.starter,
+    };
+    workshopDirty = true;
+    render();
+    document
+      .querySelector<HTMLElement>("#workshop-form textarea")
+      ?.focus();
+    return;
+  }
+  if (action === "workshop-clear") {
+    if (
+      workshopDirty &&
+      !confirm("Clear the workshop scratchpad? Unsaved text will be lost.")
+    )
+      return;
+    workshopEditor = { id: "", title: "", text: "", platform: "general" };
+    workshopDirty = false;
+    render();
+    return;
+  }
+  if (action === "workshop-save-draft") {
+    void run(async () => {
+      workshopEditor = await save("drafts", {
+        ...workshopEditor,
+        plannedAt: workshopEditor.plannedAt
+          ? new Date(workshopEditor.plannedAt).toISOString()
+          : "",
+      });
+      workshopEditor = { id: "", title: "", text: "", platform: "general" };
+      workshopDirty = false;
+      toast("Workshop draft saved.");
+    });
+    return;
+  }
+  if (action === "workshop-schedule") {
+    if (!workshopEditor.plannedAt) {
+      toast("Pick a reminder date in the Workshop first.");
+      document
+        .querySelector<HTMLElement>('#workshop-form input[name="plannedAt"]')
+        ?.focus();
+      return;
+    }
+    void run(async () => {
+      await save("drafts", {
+        ...workshopEditor,
+        plannedAt: new Date(workshopEditor.plannedAt!).toISOString(),
+      });
+      workshopEditor = { id: "", title: "", text: "", platform: "general" };
+      workshopDirty = false;
+      toast(
+        "Scheduled as a reminder — GhostPost does not publish for you. It is listed under Scheduled reminders.",
+      );
+    });
+    return;
+  }
+  if (action === "workshop-post-now") {
+    if (!workshopEditor.text?.trim()) {
+      toast("Write something in the Workshop first.");
+      return;
+    }
+    openPrepare(
+      { id: "", text: workshopEditor.text },
+      "workshop:" + crypto.randomUUID(),
+    );
+    return;
+  }
+  if (action === "buffer-draft" && post) {
+    if (!(post.text || "").trim()) {
+      toast("This post has no caption text to save as a draft.");
+      return;
+    }
+    void run(async () => {
+      await save("drafts", {
+        id: "",
+        title: draftTitleFor(post),
+        text: post.text || "",
+        platform: "general",
+        campaign: "",
+        plannedAt: "",
+        sourcePostId: post.id,
+        sourceChannelId: post.channelId,
+        sourceAssetKeys: [
+          ...(mediaSelected.get(post.id) ||
+            new Set(post.assets?.map((a) => a.key))),
+        ],
+        contentRef: "buffer:" + post.id,
+      });
+      toast("Saved to drafts. Source media stays linked.");
+    });
+    return;
+  }
+  if (action === "buffer-schedule" && post) {
+    const input = document.querySelector<HTMLInputElement>(
+      `[data-schedule-at="${CSS.escape(post.id)}"]`,
+    );
+    const at = bufferScheduleAt.get(post.id) || input?.value || "";
+    if (!at) {
+      toast("Pick a reminder date on the card first.");
+      input?.focus();
+      return;
+    }
+    void run(async () => {
+      await save("drafts", {
+        id: "",
+        title: draftTitleFor(post),
+        text: post.text || "",
+        platform: "general",
+        campaign: "",
+        plannedAt: new Date(at).toISOString(),
+        sourcePostId: post.id,
+        sourceChannelId: post.channelId,
+        sourceAssetKeys: [
+          ...(mediaSelected.get(post.id) ||
+            new Set(post.assets?.map((a) => a.key))),
+        ],
+        contentRef: "buffer:" + post.id,
+      });
+      toast(
+        "Scheduled as a reminder — GhostPost does not publish for you. It is listed under Scheduled reminders.",
+      );
+    });
+    return;
+  }
+  if (action === "buffer-post-now" && post) {
+    startBatch(post);
+    return;
+  }
   if (action === "coach-dismiss") {
     dismissCoach();
     render();
@@ -1550,7 +1923,7 @@ app.addEventListener("click", (event) => {
     render();
     return;
   }
-  if (action === "today" || action === "settings" || action === "account") {
+  if (action === "today" || action === "settings") {
     navigate(action === "today" ? "today" : "settings");
     return;
   }
@@ -1632,16 +2005,6 @@ app.addEventListener("click", (event) => {
     );
     return;
   }
-  if (action === "prepare-destination" && prepare) {
-    prepare = { ...prepare, destinationId: id || "" };
-    render();
-    document
-      .querySelector<HTMLElement>(
-        `[data-action="prepare-destination"][data-id="${CSS.escape(id || "")}"]`,
-      )
-      ?.focus();
-    return;
-  }
   if (action === "prepare-draft") {
     const found = ws.drafts.find((d) => d.id === id);
     if (!found) {
@@ -1673,6 +2036,7 @@ app.addEventListener("click", (event) => {
       return;
     }
     prepare = { ...found };
+    prepareDestinationIds = new Set(found.destinationId ? [found.destinationId] : []);
     taskSourcePost = null;
     render();
     if (prepare.sourcePostId)
@@ -1719,36 +2083,53 @@ app.addEventListener("click", (event) => {
     return;
   }
   if (action === "prepare-open" && prepare) {
-    const launchUrl =
-      ws.destinations.find((d) => d.id === prepare!.destinationId)?.url ||
-      prepare.destinationUrl;
-    if (!launchUrl) {
-      toast("Add a destination URL first.");
-      return;
-    }
-    const launch = launchFor(
-      { url: launchUrl },
-      prepare.text || "",
-      firstImageMediaUrl(taskSourcePost),
+    const selected = active(ws.destinations).filter((d) =>
+      prepareDestinationIds.has(d.id),
     );
-    if (!launch) {
-      toast("Choose a valid destination URL.");
+    const targets =
+      selected.length > 0
+        ? selected
+        : prepare.destinationUrl
+          ? [{ url: prepare.destinationUrl, name: "Destination" }]
+          : [];
+    if (!targets.length) {
+      toast("Select at least one destination.");
       return;
     }
-    // Copy first, synchronously, before the tab takes focus — same
-    // clipboard-activation rule as the batch dialog.
-    if ((prepare.text || "").trim())
-      void copyQuiet(prepare.text || "").then((ok) => {
-        if (!ok)
-          toast(
-            "Clipboard unavailable. Select the caption and copy it manually.",
-          );
-      });
-    if (!window.open(launch.url, "_blank", "noopener,noreferrer"))
-      toast(
-        "That tab was blocked — allow pop-ups for ghostpost.planet-x.co, or open the destination from Settings.",
+    const mediaUrl = firstImageMediaUrl(taskSourcePost);
+    let blocked = 0;
+    for (const d of targets) {
+      // Copy first, synchronously, before the tab takes focus — same
+      // clipboard-activation rule as the batch dialog.
+      if ((prepare.text || "").trim())
+        void copyQuiet(prepare.text || "").then((ok) => {
+          if (!ok)
+            toast(
+              "Clipboard unavailable. Select the caption and copy it manually.",
+            );
+        });
+      const launch = launchFor(
+        { url: d.url },
+        prepare.text || "",
+        mediaUrl,
       );
-    else toast("Caption copied — paste it in the composer.");
+      if (!launch) {
+        blocked += 1;
+        continue;
+      }
+      if (!window.open(launch.url, "_blank", "noopener,noreferrer"))
+        blocked += 1;
+    }
+    if (blocked)
+      toast(
+        `${blocked} tab${blocked === 1 ? "" : "s"} blocked — allow pop-ups for ghostpost.planet-x.co, or open the destination from Settings.`,
+      );
+    else if (targets.length === 1)
+      toast("Caption copied — paste it in the composer.");
+    else
+      toast(
+        `Opened ${targets.length} destinations. The caption is on the clipboard — paste it in each composer.`,
+      );
     return;
   }
   if (action === "bulk-select-all") {
@@ -2018,6 +2399,10 @@ app.addEventListener("click", (event) => {
       taskSourcePost = null;
       batchText = {};
       prepare = null;
+      prepareDestinationIds = new Set();
+      profileMenuOpen = false;
+      workshopEditor = { id: "", title: "", text: "", platform: "general" };
+      workshopDirty = false;
       batchSelected = [];
       batchDirty = false;
       coachPending = false;
@@ -2204,7 +2589,9 @@ app.addEventListener("click", (event) => {
 });
 window.addEventListener("hashchange", () => {
   const next = location.hash.slice(1) as View;
-  if (["today", "queue", "composer", "history", "settings"].includes(next)) {
+  if (
+    ["today", "queue", "composer", "history", "settings", "workshop", "buffer"].includes(next)
+  ) {
     if (view !== next) {
       search = "";
       statusFilter = "";
@@ -2225,7 +2612,20 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("online", render);
 window.addEventListener("offline", render);
+document.addEventListener("click", (event) => {
+  if (!profileMenuOpen) return;
+  const target = event.target as Element;
+  if (target.closest(".profile-menu-wrap")) return;
+  profileMenuOpen = false;
+  render();
+});
 document.addEventListener("keydown", (event) => {
+  if (profileMenuOpen && event.key === "Escape") {
+    event.preventDefault();
+    profileMenuOpen = false;
+    render();
+    return;
+  }
   const coachCard = (event.target as Element)?.closest?.(".coach-card");
   if (coachCard && coachVisible) {
     if (event.key === "Escape") {
@@ -2259,6 +2659,7 @@ document.addEventListener("keydown", (event) => {
   }
 });
 async function init() {
+  applyTheme();
   const query = new URLSearchParams(location.search);
   // Only the dedicated Buffer callback redirect sets this marker. Generic
   // code/state parameters are not interpreted as Buffer callbacks.
@@ -2314,7 +2715,7 @@ async function init() {
       syncError = errorMessage(err);
     }
   }
-  view = ["today", "queue", "composer", "history", "settings"].includes(
+  view = ["today", "queue", "composer", "history", "settings", "workshop", "buffer"].includes(
     location.hash.slice(1),
   )
     ? (location.hash.slice(1) as View)

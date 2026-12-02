@@ -179,8 +179,14 @@ test("campaign DOM keeps exact caption/media/version through tabs, next/previous
   click('#batch-dialog [data-action="batch-save"]');
   await until(
     () =>
-      state.workspace.tasks.length === 1 &&
+      state.workspace.tasks.length === 2 &&
       !document.querySelector("#batch-dialog"),
+  );
+  // One task per selected destination (both fixture destinations are
+  // pre-selected by the batch dialog).
+  assert.deepEqual(
+    state.workspace.tasks.map((t) => t.destinationId).sort(),
+    ["reddit", "threads"],
   );
   const task = state.workspace.tasks[0];
   assert.equal(task.text, "Edited destination caption");
@@ -204,6 +210,7 @@ test("campaign ZIP manifest associates each original caption with its own attach
 });
 test("manual completion requires explicit confirmation; saved source reloads and drafts have no stale media", async () => {
   const task = state.workspace.tasks[0];
+  const byId = () => state.workspace.tasks.find((t) => t.id === task.id);
   click(`[data-action="open-task"][data-id="${task.id}"]`);
   await until(() =>
     document.querySelector("#manual-dialog input[data-media-post]"),
@@ -219,10 +226,10 @@ test("manual completion requires explicit confirmation; saved source reloads and
       .querySelector("#manual-dialog .notice")
       ?.textContent.includes("Confirm you published"),
   );
-  assert.equal(state.workspace.tasks[0].state, "pending");
+  assert.equal(byId().state, "pending");
   document.querySelector("#manual-confirm").checked = true;
   click('#manual-dialog [data-action="complete-task"]');
-  await until(() => state.workspace.tasks[0].state === "complete");
+  await until(() => byId().state === "complete");
   click('#manual-dialog [data-action="close-prepare"]');
   location.hash = "#composer";
   window.dispatchEvent(new window.Event("hashchange"));
@@ -314,23 +321,46 @@ test("guide requested while a task dialog is open waits until the dialog closes"
   click('[data-action="coach-dismiss"]');
   assert.equal(document.querySelector(".coach-card"), null);
 });
-test("topbar New Post opens a blank composer and the dock has three buttons", async () => {
+test("top bar leads with Workshop and BUFFER, and the dock is the five-button original", async () => {
   location.hash = "#today";
   window.dispatchEvent(new window.Event("hashchange"));
-  click('nav [data-action="new"]');
-  assert.equal(location.hash, "composer");
-  assert.equal(document.querySelector("#composer-form textarea").value, "");
   assert.equal(
-    document.querySelector('nav [data-action="new"]').textContent,
-    "New Post",
+    document.querySelector('nav [data-action="new"]'),
+    null,
+    "broken New Post top option is gone",
+  );
+  const workshopLink = document.querySelector('nav a[href="#workshop"]');
+  assert.ok(workshopLink, "Workshop is a top option");
+  assert.equal(workshopLink.textContent, "Workshop");
+  const bufferLink = document.querySelector('nav a[href="#buffer"]');
+  assert.ok(bufferLink, "BUFFER top option");
+  assert.equal(bufferLink.textContent, "BUFFER");
+  assert.ok(
+    bufferLink.classList.contains("buffer-nav"),
+    "BUFFER is the green nav option",
+  );
+  location.hash = "#workshop";
+  window.dispatchEvent(new window.Event("hashchange"));
+  assert.ok(document.querySelector("#workshop-form"), "workshop page");
+  location.hash = "#buffer";
+  window.dispatchEvent(new window.Event("hashchange"));
+  assert.ok(
+    document.querySelector(".buffer-card"),
+    "BUFFER page shows full post cards",
   );
   const dockButtons = document.querySelectorAll(".smart-dock [data-action]");
-  assert.equal(dockButtons.length, 3);
+  assert.equal(dockButtons.length, 5);
   assert.deepEqual(
     [...dockButtons].map((b) => b.dataset.action),
-    ["next-buffer", "sync", "coach-open"],
+    ["today", "next-buffer", "new", "sync", "coach-open"],
   );
-  assert.equal(document.querySelector('[data-action="today"]'), null);
+  assert.ok(
+    document.querySelector('.smart-dock [data-action="today"]'),
+    "Home is back on the dock",
+  );
+  const draftDock = document.querySelector('.smart-dock [data-action="new"]');
+  assert.ok(draftDock, "Draft is back on the dock");
+  assert.match(draftDock.textContent, /Draft/);
 });
 test("queue bulk selection copies captions, adds drafts, downloads media and saves manual tasks", async () => {
   location.hash = "#queue";
@@ -356,7 +386,28 @@ test("queue bulk selection copies captions, adds drafts, downloads media and sav
   click('[data-action="bulk-select-all"]');
   const tasksBefore = state.workspace.tasks.length;
   click('[data-action="bulk-tasks"]');
-  await until(() => state.workspace.tasks.length === tasksBefore + 9);
+  // 9 posts × 2 destinations: the handler reports 18. One pair is a
+  // dedupe — the campaign test already saved a pending Threads task for
+  // one post, so that pair updates in place instead of adding a row.
+  await until(() =>
+    document
+      .querySelector("#toast")
+      ?.textContent.includes("Saved 18 manual tasks"),
+  );
+  assert.equal(state.workspace.tasks.length, tasksBefore + 17);
+  for (const post of posts) {
+    for (const destId of ["reddit", "threads"]) {
+      assert.ok(
+        state.workspace.tasks.some(
+          (t) =>
+            t.contentRef === "buffer:" + post.id &&
+            t.destinationId === destId &&
+            t.state === "pending",
+        ),
+        `pending task for ${post.id} → ${destId}`,
+      );
+    }
+  }
   assert.equal(document.querySelector(".selection-bar"), null);
   click('[data-action="bulk-select-all"]');
   const savedBefore = saved.length;
@@ -452,16 +503,21 @@ test("blocked tabs are named in the toast and rendered as plain links", async ()
   opened = [];
   openResult = null;
   click('#batch-dialog [data-action="batch-open-all"]');
-  assert.equal(opened.length, 1);
+  assert.equal(opened.length, 2);
   assert.match(
     document.querySelector("#toast").textContent,
-    /1 tab was blocked — allow pop-ups for ghostpost\.planet-x\.co/,
+    /2 tabs were blocked — allow pop-ups for ghostpost\.planet-x\.co/,
   );
   const blockedLink = document.querySelector(
     '#batch-dialog .notice a[href^="https://www.reddit.com/submit"]',
   );
   assert.ok(blockedLink, "blocked destination rendered as a link");
   assert.match(blockedLink.textContent, /Fixture Reddit/);
+  const threadsLink = document.querySelector(
+    '#batch-dialog .notice a[href^="https://www.threads.com/intent/post"]',
+  );
+  assert.ok(threadsLink, "second blocked destination rendered as a link");
+  assert.match(threadsLink.textContent, /Fixture Threads/);
   openResult = {};
   click('#batch-dialog [data-action="batch-close"]');
   assert.equal(document.querySelector("#batch-dialog"), null);
@@ -483,35 +539,54 @@ test("copy-all joins every selected caption with a destination separator", async
   copied = "";
   click('#batch-dialog [data-action="batch-copy-all"]');
   await until(() => copied.includes("--- Fixture Reddit ---"));
+  assert.ok(copied.includes("--- Fixture Threads ---"));
   assert.ok(copied.includes(caption), "joined text carries the caption");
   await until(() => document.querySelector(".copied-mark"));
   assert.match(
     document.querySelector("#toast").textContent,
-    /Copied 1 caption/,
+    /Copied 2 captions/,
   );
   click('#batch-dialog [data-action="batch-close"]');
 });
-test("prepare dialog opens through shareLaunch with the prefilled label", async () => {
+test("prepare dialog is a multi-destination checklist: checking two opens both prefilled composers", async () => {
   location.hash = "#composer";
   window.dispatchEvent(new window.Event("hashchange"));
   click('[data-action="prepare-draft"][data-id="draft"]');
   assert.ok(document.querySelector("#manual-dialog"), "manual dialog open");
-  click('#manual-dialog [data-action="prepare-destination"][data-id="reddit"]');
+  assert.ok(
+    document.querySelector("#manual-dialog .dest-checklist"),
+    "checklist, not a single-select listbox",
+  );
+  assert.equal(
+    document.querySelector("#manual-dialog .dest-listbox"),
+    null,
+  );
+  const check = (id) => {
+    const box = document.querySelector(
+      `#manual-dialog [data-prepare-dest="${id}"]`,
+    );
+    assert.ok(box, id);
+    box.checked = true;
+    box.dispatchEvent(new window.Event("change", { bubbles: true }));
+  };
+  check("reddit");
+  check("threads");
   const openButton = document.querySelector(
     '#manual-dialog [data-action="prepare-open"]',
   );
-  assert.ok(openButton, "prepare open button routes through shareLaunch");
-  assert.equal(openButton.textContent, "Open prefilled composer ↗");
+  assert.ok(openButton, "prepare open button");
+  assert.equal(openButton.textContent, "Open 2 selected ↗");
   opened = [];
   openResult = {};
   copied = "";
   click('#manual-dialog [data-action="prepare-open"]');
   await until(() => copied === "Draft without media");
-  assert.equal(opened.length, 1);
+  assert.equal(opened.length, 2);
   assert.match(opened[0], /^https:\/\/www\.reddit\.com\/submit\?/);
+  assert.match(opened[1], /^https:\/\/www\.threads\.com\/intent\/post\?/);
   assert.match(
     document.querySelector("#toast").textContent,
-    /Caption copied — paste it in the composer/,
+    /Opened 2 destinations/,
   );
   click('#manual-dialog [data-action="close-prepare"]');
 });
@@ -533,8 +608,8 @@ test("settings destination rows and the prepare dialog show brand icons; the pla
   window.dispatchEvent(new window.Event("hashchange"));
   click('[data-action="prepare-draft"][data-id="draft"]');
   assert.ok(
-    document.querySelector("#manual-dialog .dest-listbox"),
-    "prepare listbox",
+    document.querySelector("#manual-dialog .dest-checklist"),
+    "prepare checklist",
   );
   assert.ok(
     document.querySelector(
@@ -543,17 +618,177 @@ test("settings destination rows and the prepare dialog show brand icons; the pla
     "prepare option icon",
   );
   assert.equal(document.querySelector("#manual-dialog select"), null);
-  click(
-    '#manual-dialog [data-action="prepare-destination"][data-id="reddit"]',
+  const box = document.querySelector(
+    '#manual-dialog [data-prepare-dest="reddit"]',
   );
-  assert.equal(
-    document.querySelector("#manual-dialog .dest-option.selected").dataset.id,
-    "reddit",
+  box.checked = true;
+  box.dispatchEvent(new window.Event("change", { bubbles: true }));
+  assert.ok(
+    document
+      .querySelector("#manual-dialog .dest-option.selected")
+      .textContent.includes("Fixture Reddit"),
+    "checked destination is marked selected",
   );
   // Leave the dialog open: the next test closes it as its first step.
 });
-test("Connect action posts to the correct route then navigates to the validated Buffer URL; logout clears private UI", async () => {
+test("prepare save creates one manual task per checked destination", async () => {
+  // The previous test leaves the dialog open with Reddit checked.
+  assert.ok(document.querySelector("#manual-dialog"), "manual dialog open");
+  const box = document.querySelector(
+    '#manual-dialog [data-prepare-dest="threads"]',
+  );
+  assert.ok(box, "threads checkbox");
+  box.checked = true;
+  box.dispatchEvent(new window.Event("change", { bubbles: true }));
+  const tasksBefore = state.workspace.tasks.length;
+  document
+    .querySelector("#manual-form")
+    .dispatchEvent(
+      new window.Event("submit", { bubbles: true, cancelable: true }),
+    );
+  await until(() => state.workspace.tasks.length === tasksBefore + 2);
+  const saved = state.workspace.tasks.slice(-2);
+  assert.deepEqual(
+    saved.map((t) => t.destinationId).sort(),
+    ["reddit", "threads"],
+  );
+  assert.ok(saved.every((t) => t.text === "Draft without media"));
+  assert.match(
+    document.querySelector("#toast").textContent,
+    /Saved 2 manual tasks/,
+  );
+  // Leave the dialog open: the next test closes it as its first step.
+});
+test("workshop ideas start a draft; save, schedule and post-now all designate the post", async () => {
+  location.hash = "#workshop";
+  window.dispatchEvent(new window.Event("hashchange"));
+  assert.ok(
+    document.querySelector(".workshop-ghost svg"),
+    "workshop ghost companion",
+  );
+  click('[data-action="workshop-idea"][data-id="Question"]');
+  const textarea = document.querySelector("#workshop-form textarea");
+  assert.equal(textarea.value, "Quick question for you: ");
+  input(
+    textarea,
+    "Quick question for you: which platform do you actually open first?",
+  );
+  // Schedule without a date is refused, with a reminder-only note.
+  click('[data-action="workshop-schedule"]');
+  assert.match(
+    document.querySelector("#toast").textContent,
+    /Pick a reminder date/,
+  );
+  const draftsBefore = state.workspace.drafts.length;
+  input(
+    document.querySelector('#workshop-form input[name="plannedAt"]'),
+    "2026-12-05T10:00",
+  );
+  click('[data-action="workshop-schedule"]');
+  await until(() => state.workspace.drafts.length === draftsBefore + 1);
+  const scheduled = state.workspace.drafts[state.workspace.drafts.length - 1];
+  assert.ok(scheduled.plannedAt, "scheduled draft keeps a planned time");
+  assert.match(document.querySelector("#toast").textContent, /reminder/i);
+  // The scheduled draft shows in the composer's Scheduled reminders.
+  location.hash = "#composer";
+  window.dispatchEvent(new window.Event("hashchange"));
+  assert.ok(
+    document.querySelector(".scheduled-panel"),
+    "scheduled reminders section",
+  );
+  assert.match(
+    document.querySelector(".scheduled-panel").textContent,
+    /Scheduled ·/,
+  );
+  // Post now opens the manual prepare flow from the workshop text.
+  location.hash = "#workshop";
+  window.dispatchEvent(new window.Event("hashchange"));
+  input(
+    document.querySelector("#workshop-form textarea"),
+    "Workshop post-now check",
+  );
+  click('[data-action="workshop-post-now"]');
+  assert.ok(document.querySelector("#manual-dialog"), "prepare dialog opens");
+  assert.equal(
+    document.querySelector("#manual-dialog textarea").value,
+    "Workshop post-now check",
+  );
   click('#manual-dialog [data-action="close-prepare"]');
+});
+test("BUFFER view shows every loaded post as its own card with media and the three designations", async () => {
+  location.hash = "#buffer";
+  window.dispatchEvent(new window.Event("hashchange"));
+  const cards = document.querySelectorAll(".buffer-card");
+  assert.ok(cards.length >= 9, "one card per loaded post");
+  const first = cards[0];
+  assert.ok(first.querySelector(".post-text"), "full caption on the card");
+  assert.ok(
+    first.querySelector("[data-media-post]"),
+    "card carries its Buffer media",
+  );
+  assert.ok(
+    first.querySelector('[data-action="buffer-draft"]'),
+    "Save to drafts",
+  );
+  assert.ok(
+    first.querySelector('[data-action="buffer-schedule"]'),
+    "Schedule",
+  );
+  assert.ok(first.querySelector('[data-action="buffer-post-now"]'), "Post now");
+  assert.ok(
+    first.querySelector("input[data-schedule-at]"),
+    "per-card reminder date",
+  );
+  const before = cards.length;
+  input(document.querySelector("#search"), "Campaign 1");
+  const filtered = document.querySelectorAll(".buffer-card");
+  assert.ok(
+    filtered.length > 0 && filtered.length < before,
+    "search narrows the cards",
+  );
+  for (const card of filtered)
+    assert.match(card.querySelector(".post-text").textContent, /Campaign 1/);
+  input(document.querySelector("#search"), "");
+});
+test("profile menu shows name and email, and Update info saves the display name", async () => {
+  const menuButton = document.querySelector('[data-action="profile-menu"]');
+  assert.ok(menuButton, "account button opens the profile menu");
+  assert.equal(menuButton.textContent, "Synthetic");
+  click('[data-action="profile-menu"]');
+  const menu = document.querySelector(".profile-menu");
+  assert.ok(menu, "profile menu opens");
+  assert.match(menu.textContent, /Synthetic User/);
+  assert.match(menu.textContent, /synthetic@example\.test/);
+  // Escape closes the menu.
+  const esc = new window.Event("keydown", { bubbles: true, cancelable: true });
+  esc.key = "Escape";
+  document.dispatchEvent(esc);
+  assert.equal(document.querySelector(".profile-menu"), null);
+  // Update info goes to the Settings profile panel and saves the name.
+  click('[data-action="profile-menu"]');
+  click('[data-action="update-info"]');
+  assert.equal(location.hash, "settings");
+  const panel = document.querySelector("#profile-panel");
+  assert.ok(panel, "settings profile panel");
+  input(panel.querySelector('input[name="name"]'), "Test Person");
+  panel
+    .querySelector("#profile-form")
+    .dispatchEvent(
+      new window.Event("submit", { bubbles: true, cancelable: true }),
+    );
+  await until(
+    () =>
+      document.querySelector('[data-action="profile-menu"]')?.textContent ===
+      "Test",
+  );
+  assert.match(
+    document.querySelector("#toast").textContent,
+    /Display name updated/,
+  );
+});
+test("Connect action posts to the correct route then navigates to the validated Buffer URL; logout clears private UI", async () => {
+  if (document.querySelector("#manual-dialog"))
+    click('#manual-dialog [data-action="close-prepare"]');
   location.hash = "#settings";
   window.dispatchEvent(new window.Event("hashchange"));
   click('[data-action="connect"]');
@@ -643,9 +878,24 @@ test("settings has a Planet X section and an itemized roadmap that is not promis
     /not promises and not shipped/,
   );
 });
-test("no light-theme switcher ships: dark stays the only theme", async () => {
-  assert.equal(document.querySelector('[data-action="theme"]'), null);
-  assert.equal(document.querySelector("[data-theme]"), null);
+test("theme toggle switches light and dark and persists the choice", async () => {
+  const toggle = document.querySelector('[data-action="theme-toggle"]');
+  assert.ok(toggle, "header theme toggle");
+  assert.equal(
+    document.documentElement.getAttribute("data-theme"),
+    "dark",
+    "dark by default",
+  );
+  click('[data-action="theme-toggle"]');
+  assert.equal(document.documentElement.getAttribute("data-theme"), "light");
+  assert.match(
+    document
+      .querySelector('[data-action="theme-toggle"]')
+      .getAttribute("aria-label"),
+    /dark/,
+  );
+  click('[data-action="theme-toggle"]');
+  assert.equal(document.documentElement.getAttribute("data-theme"), "dark");
   assert.equal(
     document.querySelector(".planetx-link").getAttribute("href"),
     "https://www.planet-x.co/apps",

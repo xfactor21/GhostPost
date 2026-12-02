@@ -482,6 +482,8 @@ function validated(
       };
     if (kind === "tasks") {
       const complete = value.state === "complete";
+      const scheduled =
+        !complete && value.state === "scheduled" && value.plannedAt;
       return {
         ...shared,
         destinationId: identifier(value.destinationId),
@@ -491,7 +493,8 @@ function validated(
         text: text(value.text, 10000, true),
         notes: text(value.notes || "", 2000),
         resultUrl: safeUrl(value.resultUrl, true),
-        state: complete ? "complete" : "pending",
+        plannedAt: plannedDate(value.plannedAt),
+        state: complete ? "complete" : scheduled ? "scheduled" : "pending",
         completedAt: complete
           ? current?.state === "complete"
             ? current.completedAt

@@ -17,6 +17,11 @@ export const auth = {
     if (error)
       throw new Error("Sign out could not be confirmed. Please retry.");
   },
+  async updateName(name: string) {
+    const { error } = await authClient.updateUser({ name });
+    if (error)
+      throw new Error("Could not update your display name. Please retry.");
+  },
 };
 async function request(method: string, path: string, body?: unknown) {
   if (!path.startsWith("/api/") || path.startsWith("//"))
