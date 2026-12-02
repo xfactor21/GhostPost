@@ -74,6 +74,7 @@ async function seed(expiresAt = Date.now() + 3600000, who = A) {
 }
 let refreshes = 0,
   apiFailure = 0,
+  apiRateLimitHeaders = null,
   refreshFailure = false,
   gate = null,
   release,
@@ -96,7 +97,13 @@ globalThis.fetch = async (target, options) => {
     );
   }
   assert.equal(target, "https://api.buffer.com");
-  if (apiFailure) return new Response("{}", { status: apiFailure });
+  if (apiFailure)
+    return new Response("{}", {
+      status: apiFailure,
+      ...(apiFailure === 429 && apiRateLimitHeaders
+        ? { headers: apiRateLimitHeaders }
+        : {}),
+    });
   const { query } = JSON.parse(options.body);
   graphCalls++;
   if (query.includes("GhostPostAccount")) accountQueries++;
@@ -490,6 +497,38 @@ test("unknown refresh outcome is never replayed and disconnect removes all crede
     assert.equal(record[field], undefined);
   assert.equal((await call("GET", "/api/buffer/me")).data.connected, false);
   refreshFailure = false;
+});
+
+test("a Buffer 429 carries the reset delay to the client; other failures do not", async () => {
+  // Round 8 follow-up: the server used to discard Buffer's RateLimit
+  // headers, so the client could only guess "a few minutes". The
+  // longest window is the binding one (here the 24-hour window, 7200s).
+  await seed();
+  apiFailure = 429;
+  apiRateLimitHeaders = {
+    RateLimit:
+      'r=0, t=420; policy="110-in-15min", r=0, t=7200; policy="525-in-24h"',
+  };
+  clearLimits();
+  const limited = await call("POST", "/api/buffer/sync", {
+    mode: "channels",
+  });
+  assert.equal(limited.status, 429);
+  assert.equal(limited.data.code, "BUFFER_SYNC_RATE_LIMITED");
+  assert.equal(limited.data.retryAfterSeconds, 7200);
+  assert.equal(limited.headers["retry-after"], "7200");
+  apiFailure = 0;
+  apiRateLimitHeaders = null;
+  clearLimits();
+  for (const status of [401, 500]) {
+    apiFailure = status;
+    clearLimits();
+    const r = await call("POST", "/api/buffer/sync", { mode: "channels" });
+    assert.equal(r.status, status === 500 ? 502 : status);
+    assert.equal(r.data.retryAfterSeconds, undefined);
+    assert.equal(r.headers["retry-after"], undefined);
+  }
+  apiFailure = 0;
 });
 
 test("sync failures are saved as safe diagnostics and success clears them", async () => {

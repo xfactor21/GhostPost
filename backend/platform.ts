@@ -46,14 +46,31 @@ export function errorResponse(error: unknown) {
   const result = failure(error);
   return {
     ...json(
-      { error: result.message, code: result.code, requestId: result.requestId },
+      {
+        error: result.message,
+        code: result.code,
+        requestId: result.requestId,
+        ...(result.details?.retryAfterSeconds
+          ? { retryAfterSeconds: result.details.retryAfterSeconds }
+          : {}),
+      },
       result.status,
     ),
     headers: {
       "Content-Type": "application/json",
       "Cache-Control": "no-store",
       "X-Request-ID": result.requestId,
-      ...(result.status === 429 ? { "Retry-After": "5" } : {}),
+      ...(result.status === 429
+        ? {
+            // Buffer's own reset delay when the server knew it; otherwise
+            // the old 5s floor. The client honours this for its retry.
+            "Retry-After": String(
+              result.details?.retryAfterSeconds
+                ? Math.min(Math.max(result.details.retryAfterSeconds, 5), 86400)
+                : 5,
+            ),
+          }
+        : {}),
     },
   };
 }

@@ -120,12 +120,19 @@ const BUFFER_CACHE_MAX_POSTS = 120;
 const RATE_LIMIT_BACKOFF_MS = 65000; // Buffer says wait at least a minute
 // Auto-retry ladder (round 8): the first retry fires after the 65s button
 // pause; a second failure waits 5 minutes instead of hammering a hot limit.
+// Round 8 follow-up: after those two, a limit that is still hot gets a
+// slow cadence — one retry every 15 minutes, up to 8 times (~2 hours).
+// A spent 24-hour budget does not clear in "a few minutes", and the app
+// must not go quiet while the owner watches it fail. After the slow
+// retries run out, automatic retries stop and the Refresh button (free
+// again after the 65s pause) is the way back in.
 const RETRY_DELAYS_MS = [65000, 300000];
-const SYNC_AUTO_RETRIES = 2;
+const SLOW_RETRY_DELAY_MS = 900000;
+const SLOW_RETRY_MAX = 8;
+const SYNC_RETRY_MAX = RETRY_DELAYS_MS.length + SLOW_RETRY_MAX;
 let syncBackoffUntil = 0;
 let syncRetryTimer: ReturnType<typeof setTimeout> | undefined;
-let syncAutoRetriesLeft = SYNC_AUTO_RETRIES;
-let retryDelayIndex = 0;
+let syncRetryCount = 0;
 // Bumped on every fully successful refreshBuffer: a retry scheduled before
 // that success is pointless and must not run.
 let syncEpoch = 0;
@@ -193,10 +200,20 @@ function scheduleSyncRetry(
   if (syncRetryTimer) clearTimeout(syncRetryTimer);
   // A successful sync since this retry was armed makes it pointless.
   const epoch = syncEpoch;
+  // Cross-tab: the shared cache is written on every successful sync, so a
+  // cache saved after this retry was armed means another tab already
+  // succeeded — this tab must not spend Buffer calls re-trying.
+  const armedAt = Date.now();
   syncRetryTimer = setTimeout(() => {
     syncRetryTimer = undefined;
     if (!linked) return;
     if (epoch !== syncEpoch) return;
+    if (recentSharedSync(armedAt)) {
+      // Another tab already succeeded: pick up its data instead of
+      // spending Buffer calls re-fetching the same posts.
+      if (restoreBufferCache()) render();
+      return;
+    }
     if (busy) {
       scheduleSyncRetry(10000, retryModes);
       return;
@@ -213,17 +230,41 @@ function scheduleSyncRetry(
     /* No unref in this runtime. */
   }
 }
-function armRateLimitBackoff(
-  failedModes: ("channels" | "queue" | "history")[],
-) {
-  syncBackoffUntil = Date.now() + RATE_LIMIT_BACKOFF_MS;
-  if (syncAutoRetriesLeft > 0) {
-    syncAutoRetriesLeft -= 1;
-    const delay =
-      RETRY_DELAYS_MS[Math.min(retryDelayIndex, RETRY_DELAYS_MS.length - 1)];
-    retryDelayIndex += 1;
-    scheduleSyncRetry(delay, failedModes);
+// The Buffer cache is shared across tabs (same origin localStorage) and
+// written on every successful sync. True when another tab succeeded after
+// `sinceMs` — this tab's own boot sync or retry would only re-spend the
+// same Buffer budget for the same data.
+function recentSharedSync(sinceMs: number): boolean {
+  try {
+    const raw = localStorage.getItem(bufferCacheKey());
+    if (!raw) return false;
+    const savedAt = JSON.parse(raw)?.savedAt;
+    return typeof savedAt === "number" && savedAt > sinceMs;
+  } catch {
+    return false;
   }
+}
+function armSyncRetry(
+  failedModes: ("channels" | "queue" | "history")[],
+  retryAfterSeconds = 0,
+): boolean {
+  syncBackoffUntil = Date.now() + RATE_LIMIT_BACKOFF_MS;
+  if (syncRetryCount >= SYNC_RETRY_MAX) return false;
+  const ladder =
+    syncRetryCount < RETRY_DELAYS_MS.length
+      ? RETRY_DELAYS_MS[syncRetryCount]
+      : SLOW_RETRY_DELAY_MS;
+  // Honour Buffer's reset when it is known, but never wait longer than
+  // the slow cadence for an auto-retry: a 24-hour reset must not silence
+  // the app for a day, and a 30-second reset is already covered by the
+  // 65s ladder floor.
+  const delay = Math.max(
+    ladder,
+    Math.min((retryAfterSeconds || 0) * 1000, SLOW_RETRY_DELAY_MS),
+  );
+  syncRetryCount += 1;
+  scheduleSyncRetry(delay, failedModes);
+  return true;
 }
 // Refresh controls are disabled while a rate-limit backoff is running:
 // the app retries on its own, and a manual Refresh would only hit the
@@ -878,6 +919,36 @@ function errorMessage(error: unknown) {
       ? error.message
       : "Could not complete this action. Retry.")
   );
+}
+// The server's error code is the classification — never the message text.
+// Round 8 matched /rate limit/i on the message, so any failure whose
+// wording mentioned a limit (including a future one) was treated as a
+// rate limit, and a real 429 that arrived with different wording would
+// have been missed. The api client attaches the server's JSON body at
+// error.response.data, so the code rides along with every failure.
+function errorCode(error: unknown): string {
+  const code = (error as { response?: { data?: { code?: unknown } } })
+    ?.response?.data?.code;
+  return typeof code === "string" ? code : "";
+}
+// Buffer's reset delay in seconds, when the server knew it (from Buffer's
+// own RateLimit / Retry-After headers on a 429). 0 means unknown.
+function errorRetryAfterSeconds(error: unknown): number {
+  const value = (
+    error as { response?: { data?: { retryAfterSeconds?: unknown } } }
+  )?.response?.data?.retryAfterSeconds;
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : 0;
+}
+function formatResetTime(seconds: number): string {
+  if (seconds < 90) return "about a minute";
+  if (seconds < 3600) return `about ${Math.round(seconds / 60)} minutes`;
+  if (seconds < 86400) {
+    const hours = Math.round(seconds / 3600);
+    return `about ${hours} hour${hours === 1 ? "" : "s"}`;
+  }
+  return "about a day";
 }
 async function run(action: () => Promise<void>) {
   if (busy) {
@@ -1663,7 +1734,16 @@ async function sync(mode: "channels" | "queue" | "history", more = false) {
       // The server's own 4s per-mode cooldown: a repeat sync this soon
       // is refused, not a failure — the data on screen is current, so
       // this neither sets syncError nor throws into the stale path.
-      if (/please wait a moment/i.test(errorMessage(err))) {
+      // Both cooldown wordings are benign: "Please wait a moment" is
+      // the per-mode refusal, "A request is already running" is the
+      // concurrent-flight refusal (two tabs, or a retry landing on a
+      // sync that is still in flight). The second wording used to fall
+      // through as a sync failure.
+      if (
+        /please wait a moment|a request is already running/i.test(
+          errorMessage(err),
+        )
+      ) {
         toast("Please wait a moment before retrying.");
         return;
       }
@@ -1685,10 +1765,20 @@ async function refreshBuffer(
   } = {},
 ) {
   const modes = opts.onlyModes || (["channels", "queue", "history"] as const);
-  const failures: string[] = [];
+  const failures: {
+    mode: "channels" | "queue" | "history";
+    message: string;
+    code: string;
+    retryAfterSeconds: number;
+  }[] = [];
   const failedModes: ("channels" | "queue" | "history")[] = [];
   for (const mode of modes) {
-    if (mode !== "channels" && !organizationId) break;
+    // No early exit when organizationId is unknown: the server falls
+    // back to the account's first organization, so queue and history
+    // can succeed even when the channels sync failed. Round 8 broke
+    // out of this loop, so a fresh browser whose channels sync failed
+    // never attempted queue or history at all — and its retries only
+    // ever re-ran channels.
     // Channels change rarely: an automatic refresh (boot, retry) does not
     // re-fetch them when they are already loaded. A manual Refresh and an
     // org switch always fetch them. (Round 8: one full refresh cost 3 mode
@@ -1699,27 +1789,75 @@ async function refreshBuffer(
     try {
       await sync(mode);
     } catch (err) {
-      failures.push(mode + ": " + errorMessage(err));
+      failures.push({
+        mode,
+        message: errorMessage(err),
+        code: errorCode(err),
+        retryAfterSeconds: errorRetryAfterSeconds(err),
+      });
       failedModes.push(mode);
     }
   }
   if (failures.length) {
-    const rateLimited = failures.some((f) => /rate limit/i.test(f));
-    if (rateLimited) armRateLimitBackoff(failedModes);
+    // Classification is by the server's error code, never by message
+    // text (see errorCode). A dead token is now distinguishable from a
+    // rate limit: it surfaces the reconnect prompt immediately instead
+    // of waiting for the next boot's loadConnection to notice.
+    const rateLimited = failures.some(
+      (f) => f.code === "BUFFER_SYNC_RATE_LIMITED",
+    );
+    const authFailed = failures.some((f) =>
+      [
+        "BUFFER_ACCESS_REVOKED",
+        "BUFFER_REFRESH_UNCONFIRMED",
+        "BUFFER_CONNECTION_REQUIRED",
+        "BUFFER_CONNECTION_EXPIRED",
+      ].includes(f.code),
+    );
+    const retryAfterSeconds = Math.max(
+      0,
+      ...failures.map((f) => f.retryAfterSeconds),
+    );
+    const retryScheduled = rateLimited
+      ? armSyncRetry(failedModes, retryAfterSeconds)
+      : false;
     const hasData =
       channels.length > 0 || queue.length > 0 || history.length > 0;
     // A failed sync never wipes what is already on screen: the in-memory
     // lists (and the localStorage cache) stay, and the failure surfaces
     // as a stale notice instead of empty states.
+    if (authFailed) {
+      reconnect = true;
+      syncError =
+        "Buffer needs reconnecting — your authorization expired or was revoked. Reconnect Buffer in Settings.";
+      throw new Error(syncError);
+    }
+    // The old wording promised the limit "clears in a few minutes".
+    // That is only true for the 15-minute window. Buffer's OAuth app
+    // client gets 110 requests / 15 min, 525 / 24 h (one authorized
+    // user), so a spent daily budget stays hot for hours — the banner
+    // that never cleared on Dec 2, 00:23–00:32 was exactly that. Say
+    // what is known (Buffer's own reset delay when the server got it)
+    // and never promise minutes.
+    const resetNote = rateLimited
+      ? retryAfterSeconds > 0
+        ? ` Buffer says the limit resets in ${formatResetTime(retryAfterSeconds)} — it can take a while to clear if the daily budget is spent.`
+        : " Buffer's limit can take a while to clear — up to a day if the daily budget is spent."
+      : "";
+    const retryNote = rateLimited
+      ? retryScheduled
+        ? " Retrying automatically."
+        : " Automatic retries are paused — tap Refresh to try again."
+      : " Refresh again in a moment.";
     if (hasData) {
       syncError =
         "Buffer sync failed" +
         (rateLimited ? " (rate limit)" : "") +
         " — showing your last synced posts from " +
         (lastSync ? date(lastSync) : "an earlier sync") +
-        (rateLimited
-          ? ". Retrying automatically."
-          : ". Refresh again in a moment.");
+        "." +
+        resetNote +
+        retryNote;
       throw new Error(syncError);
     }
     // No data at all (fresh browser, cache never populated): the old
@@ -1730,14 +1868,13 @@ async function refreshBuffer(
     syncError =
       "Buffer sync failed" +
       (rateLimited ? " (rate limit)" : "") +
-      " — no posts loaded yet. " +
-      (rateLimited
-        ? "Buffer's limit clears in a few minutes; retrying automatically. Your posts will appear once the sync succeeds."
-        : "Refresh again in a moment.");
+      " — no posts loaded yet." +
+      resetNote +
+      retryNote +
+      " Your posts will appear once the sync succeeds.";
     throw new Error(syncError);
   }
-  syncAutoRetriesLeft = SYNC_AUTO_RETRIES;
-  retryDelayIndex = 0;
+  syncRetryCount = 0;
   syncEpoch += 1;
 }
 async function verifyAccount() {
@@ -3785,7 +3922,17 @@ async function init() {
   document.addEventListener("visibilitychange", () => {
     void checkForUpdate();
   });
-  if (user && linked && !reconnect)
+  // Cross-tab: if another tab synced successfully within the last minute,
+  // the shared cache (restored above) is already fresh — this tab's boot
+  // sync would only re-spend the same Buffer budget for the same data.
+  // The cache is the source of truth here, not a guess: it is only
+  // written on a successful sync.
+  if (
+    user &&
+    linked &&
+    !reconnect &&
+    !recentSharedSync(Date.now() - 60000)
+  )
     await run(() => refreshBuffer({ skipLoadedChannels: true }));
 }
 function historyReplace() {

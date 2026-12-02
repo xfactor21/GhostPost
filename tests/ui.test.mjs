@@ -1310,6 +1310,120 @@ test("a successful sync caches the last good Buffer data", async () => {
     globalThis.localStorage = stubStorage;
   }
 });
+test("a 401 sync failure surfaces reconnect, not a rate limit", async () => {
+  // Round 8 follow-up: a dead token used to be indistinguishable from
+  // any other failure. The app now classifies on the server's error
+  // code, so the reconnect prompt appears immediately.
+  try {
+    state.failSync = true;
+    state.failSyncMode = "auth";
+    goTo("#buffer");
+    click('#main [data-action="sync"]');
+    await until(() =>
+      document
+        .querySelector(".alert")
+        ?.textContent.includes("needs reconnecting"),
+    );
+    assert.doesNotMatch(
+      document.querySelector(".alert").textContent,
+      /rate limit/i,
+      "an auth failure is never labelled a rate limit",
+    );
+    goTo("#today");
+    assert.match(
+      document.querySelector(".connection-strip").textContent,
+      /Buffer needs reconnecting/,
+      "the connection strip offers reconnect at once",
+    );
+  } finally {
+    state.failSync = false;
+    state.failSyncMode = "rate";
+  }
+});
+test("a 500 sync failure is not labelled a rate limit", async () => {
+  try {
+    state.failSync = true;
+    state.failSyncMode = "unavailable";
+    goTo("#buffer");
+    click('#main [data-action="sync"]');
+    await until(() =>
+      document
+        .querySelector(".alert")
+        ?.textContent.includes("Buffer sync failed"),
+    );
+    assert.doesNotMatch(
+      document.querySelector(".alert").textContent,
+      /rate limit/i,
+      "an unavailable Buffer is never labelled a rate limit",
+    );
+    assert.match(
+      document.querySelector(".alert").textContent,
+      /Refresh again in a moment/,
+    );
+  } finally {
+    state.failSync = false;
+    state.failSyncMode = "rate";
+  }
+});
+test("the server's concurrent-flight refusal is benign, not a sync failure", async () => {
+  // The cooldown's "A request is already running" 429 used to fall
+  // through as a sync failure. It means another sync is in flight —
+  // the data on screen is current.
+  try {
+    state.failSync = true;
+    state.failSyncMode = "cooldown";
+    goTo("#buffer");
+    const cardsBefore = document.querySelectorAll(".buffer-card").length;
+    assert.ok(cardsBefore > 0, "cards loaded before the refused sync");
+    const syncCalls = () =>
+      state.calls.filter((c) => c.path === "/api/buffer/sync").length;
+    const before = syncCalls();
+    click('#main [data-action="sync"]');
+    await until(() => syncCalls() === before + 3);
+    assert.equal(
+      document.querySelector(".alert"),
+      null,
+      "no failure banner for a refused repeat sync",
+    );
+    assert.equal(
+      document.querySelectorAll(".buffer-card").length,
+      cardsBefore,
+      "cards stay",
+    );
+  } finally {
+    state.failSync = false;
+    state.failSyncMode = "rate";
+  }
+});
+test("a rate-limit failure names the reset instead of promising minutes", async () => {
+  // Round 8 follow-up: the old wording promised the limit "clears in
+  // a few minutes" — false for a spent 24-hour budget. The fixture's
+  // 429 carries retryAfterSeconds 7200, so the banner must name it.
+  try {
+    state.failSync = true;
+    state.failSyncMode = "rate";
+    goTo("#buffer");
+    click('#main [data-action="sync"]');
+    await until(() =>
+      document
+        .querySelector(".alert")
+        ?.textContent.includes("last synced posts"),
+    );
+    assert.match(
+      document.querySelector(".alert").textContent,
+      /resets in about 2 hours/,
+      "Buffer's own reset delay is shown",
+    );
+    assert.doesNotMatch(
+      document.querySelector(".alert").textContent,
+      /clears in a few minutes/,
+      "the minutes promise is gone",
+    );
+  } finally {
+    state.failSync = false;
+    state.failSyncMode = "rate";
+  }
+});
 test("a failed Buffer sync keeps the last good data and goes stale, not blank", async () => {
   // This test runs last before the logout test: the rate-limit backoff
   // it arms (65s) disables the refresh buttons until it expires.

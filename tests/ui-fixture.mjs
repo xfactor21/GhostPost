@@ -38,6 +38,7 @@ export const posts = [0, 1, 2].flatMap((c) =>
 export const state = {
   reverse: false,
   failSync: false,
+  failSyncMode: "rate",
   signedIn: true,
   calls: [],
   // The /version.json stub returns this build; "seen" matches the
@@ -105,12 +106,54 @@ export const api = {
         },
       };
     if (path === "/api/buffer/sync") {
-      // Round 7: failSync simulates Buffer's rate limit so the app must
-      // keep showing its last good data instead of going blank.
-      if (state.failSync)
-        throw new Error(
-          "Buffer rate limit reached. Wait at least a minute before refreshing.",
-        );
+      // failSync simulates a Buffer failure shaped the way the real api
+      // client builds it: the server's JSON body rides on
+      // error.response.data, so the code — not the message text — is
+      // what the app classifies on. Variants: "rate" (429, default),
+      // "auth" (401, dead token), "unavailable" (500), "cooldown"
+      // (the server's concurrent-flight 429, benign).
+      if (state.failSync) {
+        const variant = state.failSyncMode || "rate";
+        const spec = {
+          rate: {
+            message:
+              "Buffer rate limit reached. Wait at least a minute before refreshing.",
+            code: "BUFFER_SYNC_RATE_LIMITED",
+            retryAfterSeconds: 7200,
+            status: 429,
+          },
+          auth: {
+            message:
+              "Buffer access was revoked or expired. Reconnect Buffer.",
+            code: "BUFFER_ACCESS_REVOKED",
+            status: 401,
+          },
+          unavailable: {
+            message:
+              "Buffer is unavailable. Your GhostPost records are preserved.",
+            code: "BUFFER_SYNC_UNAVAILABLE",
+            status: 502,
+          },
+          cooldown: {
+            message: "A request is already running.",
+            code: "REQUEST_REJECTED",
+            status: 429,
+          },
+        }[variant];
+        const err = new Error(spec.message + " Reference: fixture-ref");
+        err.response = {
+          data: {
+            error: spec.message,
+            code: spec.code,
+            requestId: "fixture-ref",
+            ...(spec.retryAfterSeconds
+              ? { retryAfterSeconds: spec.retryAfterSeconds }
+              : {}),
+          },
+          status: spec.status,
+        };
+        throw err;
+      }
       return {
         data: {
           accountId: "fixture-account",

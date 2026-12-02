@@ -268,6 +268,21 @@ async function accessToken(userId: string): Promise<string> {
     );
   }
 }
+// Buffer sends one RateLimit header per window (15 min / 24 h / 30 d),
+// each with the seconds to reset (t=), plus a plain Retry-After on 429s.
+// The longest reset is the binding window. Without this the app could
+// only guess "a few minutes" — wrong for a spent 24-hour budget, which
+// is what a 429 that lasts for hours means.
+function bufferRetryAfterSeconds(headers: Headers): number {
+  const retryAfter = Number(headers.get("retry-after"));
+  if (Number.isFinite(retryAfter) && retryAfter > 0)
+    return Math.min(Math.ceil(retryAfter), 86400);
+  const raw = headers.get("ratelimit") || "";
+  let max = 0;
+  for (const match of raw.matchAll(/t=(\d+)/g))
+    max = Math.max(max, Number(match[1]));
+  return max > 0 ? Math.min(max, 86400) : 0;
+}
 async function graph<T>(token: string, query: string): Promise<T> {
   let response: Response;
   try {
@@ -298,6 +313,7 @@ async function graph<T>(token: string, query: string): Promise<T> {
       "Buffer rate limit reached. Wait at least a minute before refreshing.",
       429,
       "BUFFER_SYNC_RATE_LIMITED",
+      { retryAfterSeconds: bufferRetryAfterSeconds(response.headers) || undefined },
     );
   if (!response.ok)
     throw new PublicError(

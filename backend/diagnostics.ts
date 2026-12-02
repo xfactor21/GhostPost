@@ -7,6 +7,9 @@ export class PublicError extends Error {
     message: string,
     public status = 400,
     public code = "REQUEST_REJECTED",
+    // Safe, numeric-only extras (e.g. Buffer's rate-limit reset delay).
+    // Never put upstream bodies, tokens, or identifiers here.
+    public details?: { retryAfterSeconds?: number },
   ) {
     super(message);
   }
@@ -43,12 +46,24 @@ export function classifyFailure(error: unknown) {
   let status = 503,
     code = "SERVICE_UNAVAILABLE",
     category = "internal",
+    details: { retryAfterSeconds?: number } | undefined,
     message =
       "This operation could not be completed. Please retry. If it continues, share the reference below with support.";
   if (error instanceof PublicError) {
     status = error.status;
     code = error.code;
     message = error.message;
+    details =
+      typeof error.details?.retryAfterSeconds === "number" &&
+      Number.isFinite(error.details.retryAfterSeconds) &&
+      error.details.retryAfterSeconds > 0
+        ? {
+            retryAfterSeconds: Math.min(
+              Math.ceil(error.details.retryAfterSeconds),
+              86400,
+            ),
+          }
+        : undefined;
     category = code.startsWith("AUTH")
       ? "authentication"
       : code.includes("CONFIGURATION")
@@ -99,6 +114,7 @@ export function classifyFailure(error: unknown) {
     code,
     category,
     message,
+    ...(details ? { details } : {}),
     requestId: context?.requestId || randomUUID(),
     endpoint: context?.endpoint || "internal",
     stage: context?.stage || "unknown",
