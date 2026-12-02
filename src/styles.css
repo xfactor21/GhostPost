@@ -2572,7 +2572,7 @@ dialog .media-grid {
 }
 .buffer-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: 16px;
   margin-top: 18px;
 }
@@ -2582,13 +2582,207 @@ dialog .media-grid {
   overflow: hidden;
   background: var(--panel-alpha);
 }
-.buffer-card .post-card {
-  border: 0;
-  background: transparent;
-  margin: 0;
+.buffer-thumb-wrap {
+  position: relative;
+}
+.buffer-thumb-wrap .badge {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+}
+.buffer-thumb {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  background: var(--surface-2);
+}
+.buffer-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.buffer-thumb-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+.buffer-thumb-play,
+.buffer-thumb-more {
+  position: absolute;
+  bottom: 10px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--scrim-90);
+}
+.buffer-thumb-play {
+  left: 10px;
+}
+.buffer-thumb-more {
+  right: 10px;
+}
+.buffer-card-body {
+  padding: 16px 18px 18px;
+}
+.buffer-card-title {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.35;
+  margin: 0 0 10px;
+  overflow-wrap: anywhere;
+}
+.buffer-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+.buffer-platforms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+.buffer-analytics {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.platform-chip {
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-2);
+  background: var(--surface);
+  font-size: 11px;
+  font-weight: 600;
+}
+@media (max-width: 660px) {
+  .buffer-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .buffer-thumb {
+    aspect-ratio: 16 / 9;
+  }
+  .buffer-card-body {
+    padding: 12px 14px 14px;
+  }
 }
 .buffer-card-actions {
-  padding: 0 23px 23px;
+  padding: 0;
+}
+/* Schedule page: month calendar with dots keyed to the three schedule
+   types, plus the coming-soon section. */
+.schedule-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 4px 0 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.schedule-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.dot-ghostpost,
+.dot-buffer {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.dot-ghostpost {
+  background: var(--pink);
+}
+.dot-buffer {
+  background: var(--mint);
+}
+.cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  text-align: center;
+}
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+}
+.cal-day {
+  min-height: 64px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+.cal-day:hover {
+  border-color: var(--pink);
+}
+.cal-day.other-month {
+  opacity: 0.45;
+}
+.cal-day.selected {
+  box-shadow: inset 0 0 0 2px var(--pink);
+}
+.cal-day-num {
+  font-size: 13px;
+  font-weight: 600;
+}
+.cal-dots {
+  display: flex;
+  gap: 4px;
+}
+.coming-soon {
+  position: relative;
+  overflow: hidden;
+}
+.coming-soon-sticker {
+  position: absolute;
+  top: 16px;
+  right: -34px;
+  transform: rotate(35deg);
+  background: var(--pink);
+  color: var(--bg-deep);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 5px 38px;
+}
+@media (max-width: 660px) {
+  .cal-day {
+    min-height: 44px;
+    padding: 5px;
+  }
+  .cal-day-num {
+    font-size: 12px;
+  }
 }
 .buffer-card-actions label {
   margin: 0 0 4px;

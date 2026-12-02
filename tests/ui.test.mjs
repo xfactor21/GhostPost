@@ -90,7 +90,7 @@ async function until(check) {
   }
   assert.fail("DOM fixture did not settle");
 }
-await import("../src/main.ts");
+const { applyTheme } = await import("../src/main.ts");
 await until(
   () =>
     document.querySelectorAll(".campaign-card").length === 3 &&
@@ -321,7 +321,7 @@ test("guide requested while a task dialog is open waits until the dialog closes"
   click('[data-action="coach-dismiss"]');
   assert.equal(document.querySelector(".coach-card"), null);
 });
-test("top bar leads with Workshop and BUFFER, and the dock is the five-button original", async () => {
+test("BUFFER is the middle top option, and the dock is the five-button original", async () => {
   location.hash = "#today";
   window.dispatchEvent(new window.Event("hashchange"));
   assert.equal(
@@ -329,12 +329,16 @@ test("top bar leads with Workshop and BUFFER, and the dock is the five-button or
     null,
     "broken New Post top option is gone",
   );
-  const workshopLink = document.querySelector('nav a[href="#workshop"]');
-  assert.ok(workshopLink, "Workshop is a top option");
-  assert.equal(workshopLink.textContent, "Workshop");
+  const navLabels = [...document.querySelectorAll("nav a")].map(
+    (a) => a.textContent,
+  );
+  assert.deepEqual(
+    navLabels,
+    ["Workshop", "Drafts", "BUFFER", "History", "Settings"],
+    "BUFFER sits in the middle of the top bar",
+  );
   const bufferLink = document.querySelector('nav a[href="#buffer"]');
   assert.ok(bufferLink, "BUFFER top option");
-  assert.equal(bufferLink.textContent, "BUFFER");
   assert.ok(
     bufferLink.classList.contains("buffer-nav"),
     "BUFFER is the green nav option",
@@ -721,11 +725,35 @@ test("BUFFER view shows every loaded post as its own card with media and the thr
   const cards = document.querySelectorAll(".buffer-card");
   assert.ok(cards.length >= 9, "one card per loaded post");
   const first = cards[0];
-  assert.ok(first.querySelector(".post-text"), "full caption on the card");
   assert.ok(
-    first.querySelector("[data-media-post]"),
-    "card carries its Buffer media",
+    first.querySelector(".buffer-card-title"),
+    "bold title under the thumbnail, no caption on the card",
   );
+  assert.equal(
+    first.querySelector(".post-text"),
+    null,
+    "the homepage list shows copy — the BUFFER page browses by picture",
+  );
+  assert.match(
+    first.querySelector(".buffer-card-title").textContent,
+    /Campaign 2/,
+    "title is the post's first line",
+  );
+  assert.ok(document.querySelector(".buffer-grid"), "cards sit in a grid");
+  const thumb = first.querySelector(".buffer-thumb img");
+  assert.ok(thumb, "card leads with a real thumbnail");
+  assert.match(
+    thumb.getAttribute("src"),
+    /^\/api\/buffer\/media\//,
+    "thumbnail is the post's Buffer media",
+  );
+  const platforms = first.querySelector(".buffer-platforms");
+  assert.ok(platforms, "card shows where it was posted");
+  for (const service of ["LinkedIn", "Facebook", "Threads"])
+    assert.match(platforms.textContent, new RegExp(service), service);
+  const analytics = first.querySelector(".buffer-analytics");
+  assert.ok(analytics, "analytics sit opposite the platforms");
+  assert.match(analytics.textContent, /live/, "sent post shows hours live");
   assert.ok(
     first.querySelector('[data-action="buffer-draft"]'),
     "Save to drafts",
@@ -747,7 +775,10 @@ test("BUFFER view shows every loaded post as its own card with media and the thr
     "search narrows the cards",
   );
   for (const card of filtered)
-    assert.match(card.querySelector(".post-text").textContent, /Campaign 1/);
+    assert.match(
+      card.querySelector(".buffer-card-title").textContent,
+      /Campaign 1/,
+    );
   input(document.querySelector("#search"), "");
 });
 test("profile menu shows name and email, and Update info saves the display name", async () => {
@@ -786,6 +817,101 @@ test("profile menu shows name and email, and Update info saves the display name"
     /Display name updated/,
   );
 });
+test("Schedule page lists GhostPost reminders and Buffer scheduled posts over a calendar, with scheduling on Buffer marked coming soon", async () => {
+  const now = new Date();
+  const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const bufferDay = `${ym}-15`;
+  const ghostDay = `${ym}-16`;
+  // A Buffer post scheduled in Buffer (read path only — the fixture cannot
+  // create one through the UI).
+  posts.push({
+    id: "post-scheduled-test",
+    channelId: "channel-0",
+    status: "scheduled",
+    text: "Scheduled Buffer post",
+    dueAt: `${bufferDay}T10:00:00Z`,
+    createdAt: "2026-11-13T00:00:00Z",
+    assets: [],
+  });
+  // A GhostPost reminder scheduled through the Workshop form.
+  location.hash = "#workshop";
+  window.dispatchEvent(new window.Event("hashchange"));
+  input(document.querySelector('#workshop-form input[name="title"]'), "Schedule test post");
+  input(
+    document.querySelector("#workshop-form textarea"),
+    "Schedule test post: a reminder for the calendar.",
+  );
+  input(
+    document.querySelector('#workshop-form input[name="plannedAt"]'),
+    `${ghostDay}T10:00`,
+  );
+  click('[data-action="workshop-schedule"]');
+  await until(() =>
+    state.workspace.drafts.some((d) => d.title === "Schedule test post"),
+  );
+  // Refresh Buffer so the app picks up the scheduled fixture post.
+  location.hash = "#buffer";
+  window.dispatchEvent(new window.Event("hashchange"));
+  click('[data-action="sync"]');
+  await until(
+    () => document.querySelectorAll(".buffer-card").length === 20,
+  );
+  // The Schedule page itself.
+  location.hash = "#schedule";
+  window.dispatchEvent(new window.Event("hashchange"));
+  assert.ok(document.querySelector(".schedule-cal-panel"), "calendar panel");
+  assert.ok(
+    document.querySelector(".coming-soon-sticker"),
+    "schedule-on-Buffer is marked coming soon",
+  );
+  assert.match(
+    document.querySelector(".coming-soon").textContent,
+    /read-only today/,
+    "coming-soon section names the blocker",
+  );
+  const bufferCell = document.querySelector(`[data-id="${bufferDay}"]`);
+  assert.ok(bufferCell, "calendar shows the Buffer day");
+  assert.ok(
+    bufferCell.querySelector(".dot-buffer"),
+    "Buffer day carries its colour",
+  );
+  const ghostCell = document.querySelector(`[data-id="${ghostDay}"]`);
+  assert.ok(ghostCell, "calendar shows the GhostPost day");
+  assert.ok(
+    ghostCell.querySelector(".dot-ghostpost"),
+    "GhostPost day carries its colour",
+  );
+  assert.match(
+    document.querySelector("#main").textContent,
+    /Scheduled Buffer post/,
+    "Buffer scheduled section lists the post",
+  );
+  assert.match(
+    document.querySelector("#main").textContent,
+    /Schedule test post/,
+    "GhostPost scheduled section lists the reminder",
+  );
+  // Picking a day filters both lists to it.
+  bufferCell.dispatchEvent(new window.Event("click", { bubbles: true }));
+  assert.match(
+    document.querySelector("#main").textContent,
+    /Scheduled Buffer post/,
+  );
+  assert.doesNotMatch(
+    document.querySelector("#main").textContent,
+    /Schedule test post/,
+    "the other day's reminder is filtered out",
+  );
+  // Month navigation moves the calendar.
+  const before = document.querySelector(".schedule-cal-panel h2").textContent;
+  click('[data-action="schedule-next-month"]');
+  assert.notEqual(
+    document.querySelector(".schedule-cal-panel h2").textContent,
+    before,
+    "next month advances the calendar",
+  );
+});
+
 test("Connect action posts to the correct route then navigates to the validated Buffer URL; logout clears private UI", async () => {
   if (document.querySelector("#manual-dialog"))
     click('#manual-dialog [data-action="close-prepare"]');
@@ -886,8 +1012,18 @@ test("theme toggle switches light and dark and persists the choice", async () =>
     "dark",
     "dark by default",
   );
+  assert.match(
+    toggle.innerHTML,
+    /M21 12\.8/,
+    "dark shows the filled moon",
+  );
   click('[data-action="theme-toggle"]');
   assert.equal(document.documentElement.getAttribute("data-theme"), "light");
+  assert.match(
+    document.querySelector('[data-action="theme-toggle"]').innerHTML,
+    /r="5"/,
+    "light shows the filled sun",
+  );
   assert.match(
     document
       .querySelector('[data-action="theme-toggle"]')
@@ -900,4 +1036,48 @@ test("theme toggle switches light and dark and persists the choice", async () =>
     document.querySelector(".planetx-link").getAttribute("href"),
     "https://www.planet-x.co/apps",
   );
+  // A stale "light" saved under the v1 key must not restore light: that is
+  // what the owner saw (the code default is dark, his browser kept coming
+  // up light). The v2 key ignores it once and drops the stale value.
+  const stubStorage = globalThis.localStorage;
+  const stored = new Map();
+  globalThis.localStorage = {
+    getItem: (key) => (stored.has(key) ? stored.get(key) : null),
+    setItem: (key, value) => {
+      stored.set(key, String(value));
+    },
+    removeItem: (key) => {
+      stored.delete(key);
+    },
+  };
+  try {
+    globalThis.localStorage.setItem("ghostpost-theme", "light");
+    applyTheme();
+    assert.equal(
+      document.documentElement.getAttribute("data-theme"),
+      "dark",
+      "stale v1 light value is ignored",
+    );
+    assert.equal(
+      globalThis.localStorage.getItem("ghostpost-theme"),
+      null,
+      "stale v1 key is dropped",
+    );
+    click('[data-action="theme-toggle"]');
+    assert.equal(document.documentElement.getAttribute("data-theme"), "light");
+    assert.equal(
+      globalThis.localStorage.getItem("ghostpost-theme-v2"),
+      "light",
+      "choice persists under the v2 key",
+    );
+    click('[data-action="theme-toggle"]');
+    assert.equal(document.documentElement.getAttribute("data-theme"), "dark");
+    assert.equal(
+      globalThis.localStorage.getItem("ghostpost-theme-v2"),
+      "dark",
+    );
+  } finally {
+    globalThis.localStorage = stubStorage;
+    applyTheme();
+  }
 });

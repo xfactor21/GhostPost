@@ -75,7 +75,8 @@ type View =
   | "history"
   | "settings"
   | "workshop"
-  | "buffer";
+  | "buffer"
+  | "schedule";
 const app = document.querySelector<HTMLDivElement>("#app")!;
 const toastEl = document.querySelector<HTMLDivElement>("#toast")!;
 const emptyWorkspace = (): Workspace => ({
@@ -108,6 +109,7 @@ let lastSync: number | null = null;
 let syncError = "";
 let message = "";
 let selectedDay = "";
+let scheduleMonth = "";
 let channelFilter = "";
 let statusFilter = "";
 let search = "";
@@ -384,6 +386,17 @@ const guide: Record<
       ],
       tip: "This is the full record — the queue groups campaigns, here each post stands alone.",
     },
+    schedule: {
+      title: "Everything lined up",
+      detail:
+        "GhostPost reminders and Buffer's schedule in one place — pick a day on the calendar to filter both lists.",
+      steps: [
+        "GhostPost reminders are listed first — they publish from you, not the app.",
+        "Buffer scheduled posts publish from Buffer itself.",
+        "Scheduling posts on Buffer through GhostPost is coming soon.",
+      ],
+      tip: "The calendar dots are pink for GhostPost reminders and mint for Buffer scheduled posts.",
+    },
   };
 function coachKey() {
   return "ghostpost-tour-v1:" + (user?.userId || "guest") + ":" + view;
@@ -397,6 +410,7 @@ const guidePageForView = (v: View) =>
     history: 5,
     workshop: 3,
     buffer: 2,
+    schedule: 5,
   })[v];
 const guidePages: {
   title: string;
@@ -525,15 +539,25 @@ const ghost = `<svg viewBox="0 0 64 72" aria-hidden="true"><path d="M9 59V29C9 0
 // along. The "PLANET.X" lettering is HTML text, not part of the image.
 const planetXMark = `<svg viewBox="0 0 64 38" aria-hidden="true"><circle cx="33.7" cy="19" r="18.5" fill="var(--mark-disc)"/><ellipse cx="33.7" cy="19" rx="32.3" ry="8.9" fill="none" stroke="var(--mark-ring)" stroke-width="2.6" transform="rotate(-25 33.7 19)"/></svg>`;
 const themeIcons = {
-  light: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`,
-  dark: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  // Filled shapes, not stroked outlines: the old sun was a thin ring and
+  // read as a circle, not a theme switcher. The icon shows the selected
+  // theme — sun for light, moon for dark.
+  light: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5" fill="currentColor"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`,
+  dark: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z" fill="currentColor"/></svg>`,
 };
 // Theme state — dark default, persisted per browser. Applied to
 // documentElement so the CSS [data-theme="light"] block takes over.
+// The key is v2 on purpose: a "light" saved under the v1 key (by trying the
+// toggle once, or by an automated session driving the same browser) kept
+// restoring light on every load even though the code default is dark, and
+// that is what the owner saw. The v2 key ignores that stale value once;
+// the toggle still persists the choice going forward.
+const THEME_KEY = "ghostpost-theme-v2";
 let theme: "dark" | "light" = "dark";
-function applyTheme() {
+export function applyTheme() {
   try {
-    const saved = localStorage.getItem("ghostpost-theme");
+    localStorage.removeItem("ghostpost-theme");
+    const saved = localStorage.getItem(THEME_KEY);
     theme = saved === "light" ? "light" : "dark";
   } catch {
     theme = "dark";
@@ -631,13 +655,13 @@ function navigation() {
     navClass?: string;
   }[] = [
     { label: "Workshop", href: "#workshop", activeView: "workshop" },
+    { label: "Drafts", href: "#composer", activeView: "composer" },
     {
       label: "BUFFER",
       href: "#buffer",
       activeView: "buffer",
       navClass: "buffer-nav",
     },
-    { label: "Drafts", href: "#composer", activeView: "composer" },
     { label: "History", href: "#history", activeView: "history" },
     { label: "Settings", href: "#settings", activeView: "settings" },
   ];
@@ -681,7 +705,7 @@ function timeline() {
         new Date(b.sentAt || b.dueAt || b.createdAt).getTime(),
     )
     .slice(0, 12);
-  return `<aside class="timeline" aria-label="Publishing timeline"><div class="section-label">YOUR PUBLISHING RHYTHM</div><h2>On the radar<span class="cyan">.</span></h2><p class="muted">${now.toLocaleDateString([], { month: "long", year: "numeric" })}</p><div class="days">${days}</div><label class="compact">Jump to date<input type="date" id="day-picker" value="${selectedDay}"></label>${selectedDay ? button("Clear date", "clear-day", "", "text-button") : ""}<div class="section-row"><h3>Activity</h3><small>${selectedDay ? escape(selectedDay) : "Loaded records"}</small></div><div class="timeline-items">${posts.length ? posts.map((post) => `<button class="timeline-item" data-action="prepare-post" data-id="${escape(post.id)}"><span class="dot ${post.status === "error" ? "danger" : ""}"></span><span><small>${escape(date(post.sentAt || post.dueAt))}</small><strong>${escape((post.text || "").slice(0, 65) || "Media post")}</strong><small>${escape(channels.find((ch) => ch.id === post.channelId)?.name || post.channelId)} · ${escape(post.status)}</small></span></button>`).join("") : `<div class="quiet">No activity loaded for this date. Refresh Buffer to see available records.</div>`}</div></aside>`;
+  return `<aside class="timeline" aria-label="Publishing timeline"><div class="section-label">YOUR PUBLISHING RHYTHM</div><h2>On the radar<span class="cyan">.</span></h2><p class="muted">${now.toLocaleDateString([], { month: "long", year: "numeric" })}</p><div class="days">${days}</div><label class="compact">Jump to date<input type="date" id="day-picker" value="${selectedDay}"></label>${selectedDay ? button("Clear date", "clear-day", "", "text-button") : ""}<div class="section-row"><h3>Activity</h3><small>${selectedDay ? escape(selectedDay) : "Loaded records"}</small></div><div class="timeline-items">${posts.length ? posts.map((post) => `<button class="timeline-item" data-action="prepare-post" data-id="${escape(post.id)}"><span class="dot ${post.status === "error" ? "danger" : ""}"></span><span><small>${escape(date(post.sentAt || post.dueAt))}</small><strong>${escape((post.text || "").slice(0, 65) || "Media post")}</strong><small>${escape(channels.find((ch) => ch.id === post.channelId)?.name || post.channelId)} · ${escape(post.status)}</small></span></button>`).join("") : `<div class="quiet">No activity loaded for this date. Refresh Buffer to see available records.</div>`}</div>${button("Full schedule →", "schedule", "", "text-button")}</aside>`;
 }
 function filters(includeStatus = true) {
   return `<div class="filters"><label><span class="sr-only">Search content</span><input id="search" type="search" placeholder="Search loaded content…" value="${escape(search)}"></label><label><span class="sr-only">Filter channel</span><select id="channel-filter"><option value="">All channels</option>${channels.map((ch) => `<option value="${escape(ch.id)}" ${ch.id === channelFilter ? "selected" : ""}>${escape(ch.name)}</option>`).join("")}</select></label>${includeStatus ? `<label><span class="sr-only">Filter status</span><select id="status-filter"><option value="">All statuses</option>${["scheduled", "sending", "needs_approval", "draft", "sent", "error"].map((status) => `<option ${statusFilter === status ? "selected" : ""}>${status}</option>`).join("")}</select></label>` : ""}${selectedDay ? badge(selectedDay) : ""}</div>`;
@@ -712,7 +736,7 @@ function todayView() {
   const drafts = active(ws.drafts).sort(
     (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0),
   );
-  return `<section class="hero panel"><div><span class="section-label">MISSION CONTROL · PLANET.X</span><h1>Your next post,<br><em>without the clutter.</em></h1><p>Connect Buffer, adapt your next post for manual destinations, and track the human last mile.</p><div class="actions">${button("Next Buffer post", "next-buffer", !linked || !queue.length ? "disabled" : "", "primary")}${button("Write a draft", "new", "", "subtle")}${linked ? button("View scheduled posts", "queue", "", "subtle") : button(configured ? "Connect Buffer" : "Set up Buffer", configured ? "connect" : "settings", "", "subtle")}</div></div><div class="hero-ghost"><div class="hero-sign"><span class="hero-tip" aria-hidden="true">Next post's already in Buffer — I'll lay out the manual versions.</span><span class="hero-tip" aria-hidden="true">One post, every destination — adapt the caption for each room.</span><span class="hero-tip" aria-hidden="true">You publish, I prepare. Mark it done when it's live.</span><span class="hero-tip">More from planet X — apps, music, experiments. <a href="https://planet-x.co" target="_blank" rel="noopener noreferrer">planet-x.co ↗</a></span></div>${ghost}</div></section>
+  return `<section class="hero panel"><div><span class="section-label">MISSION CONTROL · PLANET.X</span><h1>Your next post,<br><em>without the clutter.</em></h1><p>Connect Buffer, adapt your next post for manual destinations, and track the human last mile.</p><div class="actions">${button("Next Buffer post", "next-buffer", !linked || !queue.length ? "disabled" : "", "primary")}${button("Write a draft", "new", "", "subtle")}${linked ? button("View scheduled posts", "schedule", "", "subtle") : button(configured ? "Connect Buffer" : "Set up Buffer", configured ? "connect" : "settings", "", "subtle")}</div></div><div class="hero-ghost"><div class="hero-sign"><span class="hero-tip" aria-hidden="true">Next post's already in Buffer — I'll lay out the manual versions.</span><span class="hero-tip" aria-hidden="true">One post, every destination — adapt the caption for each room.</span><span class="hero-tip" aria-hidden="true">You publish, I prepare. Mark it done when it's live.</span><span class="hero-tip">More from planet X — apps, music, experiments. <a href="https://planet-x.co" target="_blank" rel="noopener noreferrer">planet-x.co ↗</a></span></div>${ghost}</div></section>
   <section class="connection-strip panel" aria-label="Buffer connection"><div><strong>${linked ? (reconnect ? "Buffer needs reconnecting" : "Buffer connected") : configured ? "Connect your Buffer account" : "Buffer setup needs finishing"}</strong><p>${linked ? (lastSync ? "Updated " + escape(date(lastSync)) : "Refresh to load your channels and posts.") : configured ? "Bring your channels, scheduled posts, and history into GhostPost." : "The new deployment needs its Buffer app credentials. You can still work on your drafts."}</p></div>${button(linked ? (reconnect ? "Reconnect" : "Refresh") : configured ? "Connect Buffer" : "View setup", linked ? (reconnect ? "connect" : "sync") : configured ? "connect" : "settings", busy ? "disabled" : "", "subtle")}</section>
   <div class="home-grid"><section><div class="section-row"><h2>Recent drafts</h2>${button("All drafts", "drafts", "", "text-button")}</div>${
     drafts
@@ -810,10 +834,84 @@ const bufferScheduleAt = new Map<string, string>();
 function workshopView() {
   return `<div class="view-title"><div class="section-label">THINK IT THROUGH FIRST</div><h1>Workshop<span class="pink">.</span></h1><p>A scratchpad for new posts. Start from a quick idea, write it in your own words — nothing here touches Buffer.</p></div><section class="panel workshop-panel"><div class="workshop-ghost" aria-hidden="true">${ghost}</div><div class="workshop-ideas"><span class="section-label">QUICK IDEAS</span><div class="actions">${workshopIdeas.map((idea) => button(idea.label, "workshop-idea", `data-id="${escape(idea.label)}"`, "subtle")).join("")}</div></div><form id="workshop-form"><div class="section-row"><h2>${workshopEditor.id ? "Edit workshop draft" : "New post"}</h2>${badge(workshopDirty ? "Unsaved changes" : "Scratchpad")}</div>${field("Title", "title", workshopEditor.title, 'maxlength="120"')}<label>Content<textarea name="text" rows="8" required maxlength="10000" placeholder="What do you want to put out into the world?">${escape(workshopEditor.text)}</textarea></label><div class="section-row"><small id="workshop-char-count">${workshopEditor.text?.length || 0} / 10,000 characters</small><small>Private · not published</small></div><div class="form-grid"><label>Platform<select name="platform">${["general", "linkedin", "facebook", "reddit", "instagram", "threads", "bluesky", "twitter", "other"].map((p) => `<option ${workshopEditor.platform === p ? "selected" : ""}>${p}</option>`).join("")}</select></label>${field("Reminder date (optional)", "plannedAt", localInput(workshopEditor.plannedAt), "", "datetime-local")}</div><p class="hint">Post now opens the manual publish flow. Schedule saves a reminder only — GhostPost does not publish for you. Save to drafts keeps it here for further editing.</p><div class="actions">${button("Post now", "workshop-post-now", !user || busy || !workshopEditor.text?.trim() ? "disabled" : "", "primary")}${button("Schedule", "workshop-schedule", !user || busy || !workshopEditor.text?.trim() ? "disabled" : "", "subtle")}${button("Save to drafts", "workshop-save-draft", !user || busy ? "disabled" : "", "subtle")}${button("Clear", "workshop-clear", "", "text-button")}</div>${!user ? '<p class="hint">Sign in to save workshop drafts to your account.</p>' : ""}</form></section>`;
 }
-function bufferCard(post: Post) {
+const BUFFER_SERVICE_LABELS: Record<string, string> = {
+  linkedin: "LinkedIn",
+  facebook: "Facebook",
+  threads: "Threads",
+  twitter: "X",
+  x: "X",
+  instagram: "Instagram",
+  tiktok: "TikTok",
+  pinterest: "Pinterest",
+  bluesky: "Bluesky",
+  youtube: "YouTube",
+  reddit: "Reddit",
+  google_business: "Google Business",
+};
+function serviceLabel(service: string) {
+  return (
+    BUFFER_SERVICE_LABELS[service.toLowerCase()] ||
+    (service ? service.charAt(0).toUpperCase() + service.slice(1) : "Buffer")
+  );
+}
+// One big thumbnail for the browse grid: the first asset only. Video uses
+// its poster image; audio or a missing asset gets a plain tile. The full
+// media gallery still lives in the queue/history card and the prepare flow.
+function bufferThumb(post: Post) {
+  const assets = post.assets || [];
+  const asset = assets[0];
+  const more =
+    assets.length > 1
+      ? `<span class="buffer-thumb-more">+${assets.length - 1} more</span>`
+      : "";
+  if (!asset)
+    return `<div class="buffer-thumb buffer-thumb-empty" aria-hidden="true"><span>No media</span></div>`;
+  if (asset.mimeType.startsWith("video/"))
+    return asset.thumbnail
+      ? `<div class="buffer-thumb"><img loading="lazy" src="${escape(mediaPath(post.id, asset.key, true))}" alt="Video thumbnail"><span class="buffer-thumb-play">▶ Video</span>${more}</div>`
+      : `<div class="buffer-thumb buffer-thumb-empty" aria-hidden="true"><span>▶ Video</span>${more}</div>`;
+  if (asset.mimeType.startsWith("audio/"))
+    return `<div class="buffer-thumb buffer-thumb-empty" aria-hidden="true"><span>♪ Audio</span>${more}</div>`;
+  return `<div class="buffer-thumb"><img loading="lazy" src="${escape(mediaPath(post.id, asset.key, Boolean(asset.thumbnail)))}" alt="Post image">${more}</div>`;
+}
+// The card title is the post's first line, bold — Buffer posts have no
+// title field. Media-only posts get no title row.
+function bufferTitle(post: Post) {
+  const first =
+    (post.text || "")
+      .split("\n")
+      .map((line) => line.trim())
+      .find(Boolean) || "";
+  return first.slice(0, 80);
+}
+// Hours since a sent post went live. Buffer's read API does expose post
+// metrics (including views) in principle — but only to a personal API key;
+// an OAuth App Client like GhostPost's cannot read them (the insightsRead
+// scope is unavailable to App Clients). So views are never shown and never
+// faked: the analytics side is hours-live for sent posts, the due date for
+// posts still to come.
+function hoursLive(post: Post) {
+  const sent = post.sentAt ? Date.parse(post.sentAt) : NaN;
+  if (!Number.isFinite(sent)) return "";
+  const hours = Math.max(0, Math.floor((Date.now() - sent) / 3600000));
+  if (hours < 1) {
+    const minutes = Math.max(0, Math.floor((Date.now() - sent) / 60000));
+    return `${minutes}m live`;
+  }
+  if (hours < 48) return `${hours}h live`;
+  return `${Math.floor(hours / 24)}d live`;
+}
+function bufferCard(post: Post, platforms: string[]) {
   const scheduleValue =
     bufferScheduleAt.get(post.id) || localInput(post.dueAt || "");
-  return `<div class="buffer-card">${postCard(post)}<div class="buffer-card-actions"><label>Reminder date<input type="datetime-local" data-schedule-at="${escape(post.id)}" value="${escape(scheduleValue)}"></label><div class="actions">${button("Save to drafts", "buffer-draft", `data-id="${escape(post.id)}"`, "subtle")}${button("Schedule", "buffer-schedule", `data-id="${escape(post.id)}"`, "subtle")}${button("Post now", "buffer-post-now", `data-id="${escape(post.id)}"`, "primary")}</div><p class="hint">Schedule saves a reminder only — GhostPost does not publish for you.</p></div></div>`;
+  const title = bufferTitle(post);
+  const analytics =
+    post.status === "sent"
+      ? hoursLive(post) || post.status
+      : post.dueAt
+        ? `Due ${date(post.dueAt)}`
+        : post.status;
+  return `<article class="buffer-card"><div class="buffer-thumb-wrap">${bufferThumb(post)}${badge(post.status, post.status === "error" ? "bad" : post.status === "sent" ? "good" : "")}</div><div class="buffer-card-body">${title ? `<h3 class="buffer-card-title">${escape(title)}</h3>` : ""}<div class="buffer-card-foot"><div class="buffer-platforms" aria-label="Posted to">${platforms.map((service) => `<span class="platform-chip">${escape(serviceLabel(service))}</span>`).join("")}</div><span class="buffer-analytics">${escape(analytics)}</span></div><div class="buffer-card-actions"><label>Reminder date<input type="datetime-local" data-schedule-at="${escape(post.id)}" value="${escape(scheduleValue)}"></label><div class="actions">${button("Save to drafts", "buffer-draft", `data-id="${escape(post.id)}"`, "subtle")}${button("Schedule", "buffer-schedule", `data-id="${escape(post.id)}"`, "subtle")}${button("Post now", "buffer-post-now", `data-id="${escape(post.id)}"`, "primary")}</div><p class="hint">Schedule saves a reminder only — GhostPost does not publish for you.</p></div></div></article>`;
 }
 function bufferView() {
   const posts = [...filtered(queue), ...filtered(history)].sort(
@@ -821,7 +919,105 @@ function bufferView() {
       new Date(b.sentAt || b.dueAt || b.createdAt).getTime() -
       new Date(a.sentAt || a.dueAt || a.createdAt).getTime(),
   );
-  return `<div class="view-title"><div class="section-label">EVERYTHING BUFFER HOLDS</div><h1>Buffer<span class="pink">.</span></h1><p>Every loaded Buffer post as its own card, with its picture and media. Search or filter, then save it, schedule a reminder, or prepare it by hand.</p></div>${filters()}<div class="actions">${button(busy ? "Refreshing…" : "Refresh Buffer", "sync", busy || !linked ? "disabled" : "", "subtle")}${button("View grouped campaigns", "queue", "", "subtle")}</div>${posts.length ? posts.map(bufferCard).join("") : noData("No Buffer posts loaded", linked ? "Nothing matches these filters in the loaded pages." : "Connect Buffer and refresh to load your posts.")}${queueCursor ? button("Load more queue records", "more-queue", busy ? "disabled" : "", "subtle wide") : ""}${historyCursor ? button("Load more history", "more-history", busy ? "disabled" : "", "subtle wide") : ""}`;
+  // Platforms per post: its own channel plus the sibling channels of the
+  // same campaign (same content posted to several platforms). Real loaded
+  // records only — never guessed.
+  const platformServices = new Map<string, string[]>();
+  for (const group of campaignGroups(posts)) {
+    const services = [
+      ...new Set(
+        group.map(
+          (p) =>
+            channels.find((ch) => ch.id === p.channelId)?.service || "Buffer",
+        ),
+      ),
+    ];
+    for (const p of group) platformServices.set(p.id, services);
+  }
+  return `<div class="view-title"><div class="section-label">EVERYTHING BUFFER HOLDS</div><h1>Buffer<span class="pink">.</span></h1><p>Browse by picture — every loaded Buffer post as its own card, showing where it was posted. Search or filter, then save it, schedule a reminder, or prepare it by hand.</p></div>${filters()}<div class="actions">${button(busy ? "Refreshing…" : "Refresh Buffer", "sync", busy || !linked ? "disabled" : "", "subtle")}${button("View grouped campaigns", "queue", "", "subtle")}${button("View schedule", "schedule", "", "subtle")}</div>${posts.length ? `<div class="buffer-grid">${posts.map((post) => bufferCard(post, platformServices.get(post.id) || [])).join("")}</div>` : noData("No Buffer posts loaded", linked ? "Nothing matches these filters in the loaded pages." : "Connect Buffer and refresh to load your posts.")}${queueCursor ? button("Load more queue records", "more-queue", busy ? "disabled" : "", "subtle wide") : ""}${historyCursor ? button("Load more history", "more-history", busy ? "disabled" : "", "subtle wide") : ""}`;
+}
+// Schedule page: GhostPost reminders + Buffer's scheduled posts in one
+// place, over a month calendar, plus the coming-soon section for scheduling
+// posts on Buffer through GhostPost (needs the write path — designed and
+// laid out here, not built).
+const SCHEDULE_BUFFER_STATUSES = ["scheduled", "sending", "needs_approval"];
+function scheduleMonthParts() {
+  const now = new Date();
+  if (/^\d{4}-\d{2}$/.test(scheduleMonth)) {
+    const [y, m] = scheduleMonth.split("-").map(Number);
+    return { year: y, month: m };
+  }
+  return { year: now.getFullYear(), month: now.getMonth() + 1 };
+}
+function shiftScheduleMonth(delta: number) {
+  const { year, month } = scheduleMonthParts();
+  const d = new Date(year, month - 1 + delta, 1);
+  scheduleMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+function scheduleCalendar(
+  ghostByDay: Map<string, number>,
+  bufferByDay: Map<string, number>,
+) {
+  const { year, month } = scheduleMonthParts();
+  const first = new Date(year, month - 1, 1);
+  const lead = first.getDay();
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const prevDays = new Date(year, month - 1, 0).getDate();
+  const label = first.toLocaleDateString([], { month: "long", year: "numeric" });
+  const cells: string[] = [];
+  for (let i = 0; i < 42; i++) {
+    const dayNum = i - lead + 1;
+    let key = "";
+    let num = 0;
+    let other = false;
+    if (dayNum < 1) {
+      num = prevDays + dayNum;
+      other = true;
+      key = dateKey(new Date(year, month - 2, num).getTime());
+    } else if (dayNum > daysInMonth) {
+      num = dayNum - daysInMonth;
+      other = true;
+      key = dateKey(new Date(year, month, num).getTime());
+    } else {
+      num = dayNum;
+      key = dateKey(new Date(year, month - 1, num).getTime());
+    }
+    const g = ghostByDay.get(key) || 0;
+    const b = bufferByDay.get(key) || 0;
+    const dots = `${g ? '<i class="dot-ghostpost" title="GhostPost reminder"></i>' : ""}${b ? '<i class="dot-buffer" title="Buffer scheduled"></i>' : ""}`;
+    cells.push(
+      `<button type="button" data-action="day" data-id="${key}" class="cal-day${other ? " other-month" : ""}${selectedDay === key ? " selected" : ""}" aria-pressed="${selectedDay === key}" aria-label="${key}${g || b ? `, ${g} GhostPost, ${b} Buffer` : ""}"><span class="cal-day-num">${num}</span>${dots ? `<span class="cal-dots">${dots}</span>` : ""}</button>`,
+    );
+  }
+  const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  return `<section class="panel schedule-cal-panel"><div class="section-row"><h2>${escape(label)}</h2><div class="actions">${button("‹ Prev", "schedule-prev-month", "", "subtle")}${button("Next ›", "schedule-next-month", "", "subtle")}${selectedDay ? button("Clear date", "clear-day", "", "text-button") : ""}</div></div><div class="schedule-legend"><span><i class="dot-ghostpost"></i>GhostPost reminders</span><span><i class="dot-buffer"></i>Buffer scheduled</span></div><div class="schedule-cal" role="grid" aria-label="Publishing calendar"><div class="cal-weekdays">${weekdays.map((d) => `<span>${d}</span>`).join("")}</div><div class="cal-grid">${cells.join("")}</div></div>${selectedDay ? `<p class="hint">Showing ${escape(selectedDay)} — pick another day or clear the date to see everything.</p>` : ""}</section>`;
+}
+function scheduleView() {
+  const ghostDrafts = active(ws.drafts)
+    .filter((d) => d.plannedAt)
+    .sort((a, b) => (a.plannedAt || "").localeCompare(b.plannedAt || ""));
+  const ghostTasks = active(ws.tasks)
+    .filter((t) => t.plannedAt && t.state === "scheduled")
+    .sort((a, b) => (a.plannedAt || "").localeCompare(b.plannedAt || ""));
+  const bufferUpcoming = [
+    ...new Map([...queue, ...history].map((p) => [p.id, p])).values(),
+  ]
+    .filter((p) => SCHEDULE_BUFFER_STATUSES.includes(p.status) && p.dueAt)
+    .sort((a, b) => (a.dueAt || "").localeCompare(b.dueAt || ""));
+  const inDay = (value?: string | null) =>
+    !selectedDay || dateKey(value || "") === selectedDay;
+  const shownDrafts = ghostDrafts.filter((d) => inDay(d.plannedAt));
+  const shownTasks = ghostTasks.filter((t) => inDay(t.plannedAt));
+  const shownBuffer = bufferUpcoming.filter((p) => inDay(p.dueAt));
+  const ghostByDay = new Map<string, number>();
+  const bufferByDay = new Map<string, number>();
+  for (const d of ghostDrafts)
+    ghostByDay.set(dateKey(d.plannedAt || ""), (ghostByDay.get(dateKey(d.plannedAt || "")) || 0) + 1);
+  for (const t of ghostTasks)
+    ghostByDay.set(dateKey(t.plannedAt || ""), (ghostByDay.get(dateKey(t.plannedAt || "")) || 0) + 1);
+  for (const p of bufferUpcoming)
+    bufferByDay.set(dateKey(p.dueAt || ""), (bufferByDay.get(dateKey(p.dueAt || "")) || 0) + 1);
+  return `<div class="view-title"><div class="section-label">EVERYTHING LINED UP</div><h1>Schedule<span class="pink">.</span></h1><p>GhostPost reminders and Buffer's schedule in one place — pick a day on the calendar to filter both lists, and see what's coming next.</p></div>${scheduleCalendar(ghostByDay, bufferByDay)}<section class="panel"><div class="section-row"><h2>GhostPost scheduled</h2>${badge(shownDrafts.length + shownTasks.length + " scheduled")}</div><p class="hint">Reminder only — GhostPost does not publish for you. Open the item when the time comes and publish it yourself.</p>${shownDrafts.length || shownTasks.length ? shownDrafts.map((d) => `<article class="post-card"><div class="section-row"><h3>${escape(d.title)}</h3>${badge("Scheduled · " + date(d.plannedAt), "good")}</div><p class="post-text">${escape(d.text?.slice(0, 160))}</p><div class="actions">${button("Edit", "edit-draft", `data-id="${escape(d.id)}"`, "subtle")}${button("Post now", "prepare-draft", `data-id="${escape(d.id)}"`, "subtle")}</div></article>`).join("") + shownTasks.map(taskCard).join("") : `<p class="quiet">No GhostPost reminders scheduled${selectedDay ? " for this date" : ""}. Set a reminder date on a draft or a manual task.</p>`}</section><section class="panel"><div class="section-row"><h2>Buffer scheduled</h2>${badge(shownBuffer.length + " scheduled in Buffer")}</div><p class="hint">Posts scheduled in Buffer, not yet posted. They publish from Buffer itself.</p>${shownBuffer.length ? shownBuffer.map((p) => `<article class="post-card"><div class="section-row"><h3>${escape(bufferTitle(p) || "Media post")}</h3>${badge(p.status, p.status === "error" ? "bad" : "good")}</div><p class="post-text">${escape((p.text || "").slice(0, 160) || "Media-only post")}</p><small>${escape(channels.find((ch) => ch.id === p.channelId)?.name || p.channelId)} · Due ${escape(date(p.dueAt))}</small><div class="actions">${button("Prepare", "prepare-post", `data-id="${escape(p.id)}"`, "subtle")}</div></article>`).join("") : `<p class="quiet">No Buffer posts scheduled${selectedDay ? " for this date" : ""}. Schedule one in Buffer and refresh to see it here.</p>`}</section><section class="panel coming-soon"><span class="coming-soon-sticker">Coming soon</span><div class="section-row"><h2>Schedule posts on Buffer</h2>${badge("Coming soon")}</div><p>Pick a GhostPost draft, choose a time, and send it straight to Buffer's schedule — no more copying the post over by hand.</p><p class="hint">Not built yet: it needs the Buffer write permission. GhostPost's Buffer connection is read-only today, so enabling it means reconnecting Buffer with publishing permission. When it lands, this section becomes the form — date, time, channel, and a Send to Buffer button.</p><div class="actions"><a class="button subtle" href="#settings">View the Buffer connection ↗</a></div></section>`;
 }
 function historyView() {
   const posts = filtered(history);
@@ -949,7 +1145,7 @@ function render() {
   const focus = document.activeElement as HTMLInputElement | null;
   const focusId = focus?.id;
   const selection = focus?.selectionStart;
-  app.innerHTML = `<header class="topbar"><a href="#today" class="wordmark"><span class="brand-ghost">${ghost}</span><span>Ghost<span class="pink">Post</span><small>by planet.X <b>✕</b> <i>v0.4.0 · alpha</i></small></span></a><nav aria-label="Workspace">${navigation()}</nav><div class="account">${badge(linked ? "Buffer connected" : configured ? "Buffer not connected" : "Buffer setup needed", linked ? "good" : "")}<div class="profile-menu-wrap">${button(user ? escape(user.name?.split(" ")[0] || "Account") : "Sign in", user ? "profile-menu" : "signin", busy ? "disabled" : "", "subtle")}${profileMenuOpen && user ? profileMenu() : ""}</div>${themeToggle()}</div><a class="planetx-link" href="https://www.planet-x.co/apps" target="_blank" rel="noopener noreferrer" aria-label="planet.X App Lab — try more apps from planet.X"><span class="planetx-mark" aria-hidden="true">${planetXMark}</span><span class="planetx-word">planet<span class="pink">.X</span><small>App Lab</small></span></a></header>${!user ? `<div class="signin-banner"><span><strong>Your publishing flow starts here.</strong> Sign in for private drafts, destinations and Buffer activity.</span>${button("Sign in to GhostPost", "signin", busy ? "disabled" : "", "primary")}</div>` : ""}${message ? `<div class="alert" role="alert"><span>${escape(message)}</span>${button("Dismiss", "dismiss", "", "text-button")}</div>` : ""}${!navigator.onLine ? '<div class="alert">You’re offline. Keep this page open to preserve unsaved text. Saving and Buffer sync need a connection.</div>' : ""}<div class="workspace">${timeline()}<main id="main" tabindex="-1">${{ today: todayView, queue: queueView, composer: composerView, history: historyView, settings: settingsView, workshop: workshopView, buffer: bufferView }[view]()}</main>${insightsPanel()}</div>${dock()}${preparePanel()}${batchPanel()}${coachPanel()}`;
+  app.innerHTML = `<header class="topbar"><a href="#today" class="wordmark"><span class="brand-ghost">${ghost}</span><span>Ghost<span class="pink">Post</span><small>by planet.X <b>✕</b> <i>v0.4.0 · alpha</i></small></span></a><nav aria-label="Workspace">${navigation()}</nav><div class="account">${badge(linked ? "Buffer connected" : configured ? "Buffer not connected" : "Buffer setup needed", linked ? "good" : "")}<div class="profile-menu-wrap">${button(user ? escape(user.name?.split(" ")[0] || "Account") : "Sign in", user ? "profile-menu" : "signin", busy ? "disabled" : "", "subtle")}${profileMenuOpen && user ? profileMenu() : ""}</div>${themeToggle()}</div><a class="planetx-link" href="https://www.planet-x.co/apps" target="_blank" rel="noopener noreferrer" aria-label="planet.X App Lab — try more apps from planet.X"><span class="planetx-mark" aria-hidden="true">${planetXMark}</span><span class="planetx-word">planet<span class="pink">.X</span><small>App Lab</small></span></a></header>${!user ? `<div class="signin-banner"><span><strong>Your publishing flow starts here.</strong> Sign in for private drafts, destinations and Buffer activity.</span>${button("Sign in to GhostPost", "signin", busy ? "disabled" : "", "primary")}</div>` : ""}${message ? `<div class="alert" role="alert"><span>${escape(message)}</span>${button("Dismiss", "dismiss", "", "text-button")}</div>` : ""}${!navigator.onLine ? '<div class="alert">You’re offline. Keep this page open to preserve unsaved text. Saving and Buffer sync need a connection.</div>' : ""}<div class="workspace">${timeline()}<main id="main" tabindex="-1">${{ today: todayView, queue: queueView, composer: composerView, history: historyView, settings: settingsView, workshop: workshopView, buffer: bufferView, schedule: scheduleView }[view]()}</main>${insightsPanel()}</div>${dock()}${preparePanel()}${batchPanel()}${coachPanel()}`;
   if (
     focusId &&
     [
@@ -1434,7 +1630,7 @@ app.addEventListener("click", (event) => {
   if (action === "theme-toggle") {
     theme = theme === "dark" ? "light" : "dark";
     try {
-      localStorage.setItem("ghostpost-theme", theme);
+      localStorage.setItem(THEME_KEY, theme);
     } catch {
       /* Theme preference is optional. */
     }
@@ -1927,8 +2123,14 @@ app.addEventListener("click", (event) => {
     navigate(action === "today" ? "today" : "settings");
     return;
   }
-  if (action === "queue" || action === "drafts") {
-    navigate(action === "queue" ? "queue" : "composer");
+  if (action === "queue" || action === "drafts" || action === "schedule") {
+    navigate(
+      action === "queue"
+        ? "queue"
+        : action === "drafts"
+          ? "composer"
+          : "schedule",
+    );
     return;
   }
   if (action === "copy-callback") {
@@ -1946,6 +2148,11 @@ app.addEventListener("click", (event) => {
     editor = { id: "", title: "", text: "", platform: "general" };
     dirty = false;
     navigate("composer");
+    return;
+  }
+  if (action === "schedule-prev-month" || action === "schedule-next-month") {
+    shiftScheduleMonth(action === "schedule-prev-month" ? -1 : 1);
+    render();
     return;
   }
   if (action === "day") {
@@ -2590,7 +2797,7 @@ app.addEventListener("click", (event) => {
 window.addEventListener("hashchange", () => {
   const next = location.hash.slice(1) as View;
   if (
-    ["today", "queue", "composer", "history", "settings", "workshop", "buffer"].includes(next)
+    ["today", "queue", "composer", "history", "settings", "workshop", "buffer", "schedule"].includes(next)
   ) {
     if (view !== next) {
       search = "";
@@ -2715,7 +2922,7 @@ async function init() {
       syncError = errorMessage(err);
     }
   }
-  view = ["today", "queue", "composer", "history", "settings", "workshop", "buffer"].includes(
+  view = ["today", "queue", "composer", "history", "settings", "workshop", "buffer", "schedule"].includes(
     location.hash.slice(1),
   )
     ? (location.hash.slice(1) as View)
