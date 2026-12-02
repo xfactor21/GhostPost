@@ -40,6 +40,10 @@ export const state = {
   failSync: false,
   signedIn: true,
   calls: [],
+  // The /version.json stub returns this build; "seen" matches the
+  // localStorage stub (which returns "seen" for every key), so the boot
+  // version check stays quiet unless a test changes it.
+  versionBuild: "seen",
   workspace: {
     revision: 0,
     drafts: [

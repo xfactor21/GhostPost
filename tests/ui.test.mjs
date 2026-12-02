@@ -77,6 +77,11 @@ Object.defineProperty(globalThis, "navigator", {
   },
 });
 globalThis.fetch = async (path) => {
+  if (path === "/version.json")
+    return {
+      ok: true,
+      json: async () => ({ build: state.versionBuild || "seen" }),
+    };
   assert.match(path, /^\/api\/buffer\/media\//);
   return new Response("synthetic image", {
     headers: { "content-type": "image/png" },
@@ -1598,3 +1603,32 @@ const stylesCss = readFileSync(
   new URL("../src/styles.css", import.meta.url),
   "utf8",
 );
+
+test("a new deploy shows a reload notice; the running build does not", async () => {
+  // The localStorage stub returns "seen" for every key and the version
+  // stub returns state.versionBuild ("seen" by default), so the boot
+  // check stays quiet until a test changes the deployed build.
+  assert.equal(
+    document.querySelector(".update-alert"),
+    null,
+    "no update notice on the running build",
+  );
+  state.versionBuild = "round-8-sha";
+  document.dispatchEvent(new window.Event("visibilitychange"));
+  await until(() => document.querySelector(".update-alert") !== null);
+  assert.match(
+    document.querySelector(".update-alert").textContent,
+    /new GhostPost version is available/,
+  );
+  const reloadButton = document.querySelector(
+    '.update-alert [data-action="reload-app"]',
+  );
+  assert.ok(reloadButton, "reload is offered, not forced");
+  let reloaded = false;
+  location.reload = () => {
+    reloaded = true;
+  };
+  click('.update-alert [data-action="reload-app"]');
+  assert.equal(reloaded, true, "reload button reloads the app");
+  state.versionBuild = "seen";
+});

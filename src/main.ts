@@ -118,10 +118,17 @@ let syncError = "";
 const BUFFER_CACHE_KEY = "ghostpost-buffer-cache-v1";
 const BUFFER_CACHE_MAX_POSTS = 120;
 const RATE_LIMIT_BACKOFF_MS = 65000; // Buffer says wait at least a minute
+// Auto-retry ladder (round 8): the first retry fires after the 65s button
+// pause; a second failure waits 5 minutes instead of hammering a hot limit.
+const RETRY_DELAYS_MS = [65000, 300000];
 const SYNC_AUTO_RETRIES = 2;
 let syncBackoffUntil = 0;
 let syncRetryTimer: ReturnType<typeof setTimeout> | undefined;
 let syncAutoRetriesLeft = SYNC_AUTO_RETRIES;
+let retryDelayIndex = 0;
+// Bumped on every fully successful refreshBuffer: a retry scheduled before
+// that success is pointless and must not run.
+let syncEpoch = 0;
 const syncFlights = new Map<string, Promise<void>>();
 function bufferCacheKey() {
   return BUFFER_CACHE_KEY + ":" + (user?.userId || "guest");
@@ -179,16 +186,24 @@ function clearBufferCache() {
 function syncBackedOff() {
   return Date.now() < syncBackoffUntil;
 }
-function scheduleSyncRetry(delayMs: number) {
+function scheduleSyncRetry(
+  delayMs: number,
+  retryModes?: ("channels" | "queue" | "history")[],
+) {
   if (syncRetryTimer) clearTimeout(syncRetryTimer);
+  // A successful sync since this retry was armed makes it pointless.
+  const epoch = syncEpoch;
   syncRetryTimer = setTimeout(() => {
     syncRetryTimer = undefined;
     if (!linked) return;
+    if (epoch !== syncEpoch) return;
     if (busy) {
-      scheduleSyncRetry(10000);
+      scheduleSyncRetry(10000, retryModes);
       return;
     }
-    void run(refreshBuffer);
+    void run(() =>
+      refreshBuffer({ onlyModes: retryModes, skipLoadedChannels: true }),
+    );
   }, delayMs);
   // A background retry must not hold the process open (tests) or a tab
   // awake for no reason; in a browser this is a no-op guard.
@@ -198,11 +213,16 @@ function scheduleSyncRetry(delayMs: number) {
     /* No unref in this runtime. */
   }
 }
-function armRateLimitBackoff() {
+function armRateLimitBackoff(
+  failedModes: ("channels" | "queue" | "history")[],
+) {
   syncBackoffUntil = Date.now() + RATE_LIMIT_BACKOFF_MS;
   if (syncAutoRetriesLeft > 0) {
     syncAutoRetriesLeft -= 1;
-    scheduleSyncRetry(RATE_LIMIT_BACKOFF_MS);
+    const delay =
+      RETRY_DELAYS_MS[Math.min(retryDelayIndex, RETRY_DELAYS_MS.length - 1)];
+    retryDelayIndex += 1;
+    scheduleSyncRetry(delay, failedModes);
   }
 }
 // Refresh controls are disabled while a rate-limit backoff is running:
@@ -1275,7 +1295,7 @@ function bufferView() {
     ];
     for (const p of group) platformServices.set(p.id, services);
   }
-  return `<div class="view-title"><div class="section-label">EVERYTHING BUFFER HOLDS</div><h1>Buffer<span class="pink">.</span></h1><p>Browse by picture — every loaded Buffer post as its own card, showing where it was posted. Search or filter, then save it, schedule a reminder, or prepare it by hand.</p></div>${filters()}<div class="actions">${button(refreshLabel("Refresh Buffer"), "sync", refreshDisabled() ? "disabled" : "", "subtle")}${button("View grouped campaigns", "queue", "", "subtle")}${button("View schedule", "schedule", "", "subtle")}</div>${posts.length ? `<div class="buffer-grid">${posts.map((post) => bufferCard(post, platformServices.get(post.id) || [])).join("")}</div>` : noData("No Buffer posts loaded", linked ? "Nothing matches these filters in the loaded pages." : "Connect Buffer and refresh to load your posts.")}${queueCursor ? button("Load more queue records", "more-queue", busy ? "disabled" : "", "subtle wide") : ""}${historyCursor ? button("Load more history", "more-history", busy ? "disabled" : "", "subtle wide") : ""}`;
+  return `<div class="view-title"><div class="section-label">EVERYTHING BUFFER HOLDS</div><h1>Buffer<span class="pink">.</span></h1><p>Browse by picture — every loaded Buffer post as its own card, showing where it was posted. Search or filter, then save it, schedule a reminder, or prepare it by hand.</p></div>${filters()}<div class="actions">${button(refreshLabel("Refresh Buffer"), "sync", refreshDisabled() ? "disabled" : "", "subtle")}${button("View grouped campaigns", "queue", "", "subtle")}${button("View schedule", "schedule", "", "subtle")}</div>${posts.length ? `<div class="buffer-grid">${posts.map((post) => bufferCard(post, platformServices.get(post.id) || [])).join("")}</div>` : noData("No Buffer posts loaded", syncError ? "The Buffer sync failed, so nothing is loaded yet — retrying automatically. Your posts will appear once the sync succeeds." : linked ? "Nothing matches these filters in the loaded pages." : "Connect Buffer and refresh to load your posts.")}${queueCursor ? button("Load more queue records", "more-queue", busy ? "disabled" : "", "subtle wide") : ""}${historyCursor ? button("Load more history", "more-history", busy ? "disabled" : "", "subtle wide") : ""}`;
 }
 // Schedule page: GhostPost reminders + Buffer's scheduled posts in one
 // place, over a month calendar, plus the coming-soon section for scheduling
@@ -1528,7 +1548,7 @@ function render() {
   const selection = focus?.selectionStart;
   const showBack =
     view !== "today" || profileMenuOpen || coachVisible || batchPost || prepare;
-  app.innerHTML = `<header class="topbar">${showBack ? `<button type="button" class="app-back" data-action="app-back" aria-label="Go back">${backIcon}</button>` : ""}<a href="#today" class="wordmark"><span class="brand-ghost">${ghost}</span><span>Ghost<span class="pink">Post</span><small>by planet.X <b>✕</b> <i>v0.4.0 · alpha</i></small></span></a><nav aria-label="Workspace">${navigation()}</nav><div class="account">${badge(linked ? "Buffer connected" : configured ? "Buffer not connected" : "Buffer setup needed", linked ? "good" : "")}<div class="profile-menu-wrap">${button(user ? escape(user.name?.split(" ")[0] || "Account") : "Sign in", user ? "profile-menu" : "signin", busy ? "disabled" : "", "subtle")}${profileMenuOpen && user ? profileMenu() : ""}</div>${themeToggle()}</div><a class="planetx-link" href="https://www.planet-x.co/apps" target="_blank" rel="noopener noreferrer" aria-label="planet.X App Lab — try more apps from planet.X"><span class="planetx-mark" aria-hidden="true">${planetXMark}</span><span class="planetx-word">planet<span class="pink">.X</span><small>App Lab</small></span></a></header>${!user ? `<div class="signin-banner"><span><strong>Your publishing flow starts here.</strong> Sign in for private drafts, destinations and Buffer activity.</span>${button("Sign in to GhostPost", "signin", busy ? "disabled" : "", "primary")}</div>` : ""}${message ? `<div class="alert" role="alert"><span>${escape(message)}</span>${button("Dismiss", "dismiss", "", "text-button")}</div>` : ""}${!navigator.onLine ? '<div class="alert">You’re offline. Keep this page open to preserve unsaved text. Saving and Buffer sync need a connection.</div>' : ""}<div class="workspace">${timeline()}<main id="main" tabindex="-1">${{ today: todayView, queue: queueView, composer: composerView, history: historyView, settings: settingsView, workshop: workshopView, buffer: bufferView, schedule: scheduleView }[view]()}</main>${insightsPanel()}</div>${dock()}${preparePanel()}${batchPanel()}${coachPanel()}`;  if (
+  app.innerHTML = `<header class="topbar">${showBack ? `<button type="button" class="app-back" data-action="app-back" aria-label="Go back">${backIcon}</button>` : ""}<a href="#today" class="wordmark"><span class="brand-ghost">${ghost}</span><span>Ghost<span class="pink">Post</span><small>by planet.X <b>✕</b> <i>v0.4.0 · alpha</i></small></span></a><nav aria-label="Workspace">${navigation()}</nav><div class="account">${badge(linked ? "Buffer connected" : configured ? "Buffer not connected" : "Buffer setup needed", linked ? "good" : "")}<div class="profile-menu-wrap">${button(user ? escape(user.name?.split(" ")[0] || "Account") : "Sign in", user ? "profile-menu" : "signin", busy ? "disabled" : "", "subtle")}${profileMenuOpen && user ? profileMenu() : ""}</div>${themeToggle()}</div><a class="planetx-link" href="https://www.planet-x.co/apps" target="_blank" rel="noopener noreferrer" aria-label="planet.X App Lab — try more apps from planet.X"><span class="planetx-mark" aria-hidden="true">${planetXMark}</span><span class="planetx-word">planet<span class="pink">.X</span><small>App Lab</small></span></a></header>${!user ? `<div class="signin-banner"><span><strong>Your publishing flow starts here.</strong> Sign in for private drafts, destinations and Buffer activity.</span>${button("Sign in to GhostPost", "signin", busy ? "disabled" : "", "primary")}</div>` : ""}${message ? `<div class="alert" role="alert"><span>${escape(message)}</span>${button("Dismiss", "dismiss", "", "text-button")}</div>` : ""}${updateAvailable ? `<div class="alert update-alert" role="alert"><span>A new GhostPost version is available.</span>${button("Reload to update", "reload-app", "", "text-button")}</div>` : ""}${!navigator.onLine ? '<div class="alert">You’re offline. Keep this page open to preserve unsaved text. Saving and Buffer sync need a connection.</div>' : ""}<div class="workspace">${timeline()}<main id="main" tabindex="-1">${{ today: todayView, queue: queueView, composer: composerView, history: historyView, settings: settingsView, workshop: workshopView, buffer: bufferView, schedule: scheduleView }[view]()}</main>${insightsPanel()}</div>${dock()}${preparePanel()}${batchPanel()}${coachPanel()}`;  if (
     focusId &&
     [
       "search",
@@ -1658,39 +1678,67 @@ async function sync(mode: "channels" | "queue" | "history", more = false) {
     syncFlights.delete(flightKey);
   }
 }
-async function refreshBuffer() {
+async function refreshBuffer(
+  opts: {
+    onlyModes?: ("channels" | "queue" | "history")[];
+    skipLoadedChannels?: boolean;
+  } = {},
+) {
+  const modes = opts.onlyModes || (["channels", "queue", "history"] as const);
   const failures: string[] = [];
-  for (const mode of ["channels", "queue", "history"] as const) {
+  const failedModes: ("channels" | "queue" | "history")[] = [];
+  for (const mode of modes) {
     if (mode !== "channels" && !organizationId) break;
+    // Channels change rarely: an automatic refresh (boot, retry) does not
+    // re-fetch them when they are already loaded. A manual Refresh and an
+    // org switch always fetch them. (Round 8: one full refresh cost 3 mode
+    // calls x 2 GraphQL each against Buffer's 150-requests / 15-min Free
+    // budget; the capture session burned it and the retries re-burned it.)
+    if (mode === "channels" && opts.skipLoadedChannels && channels.length > 0)
+      continue;
     try {
       await sync(mode);
     } catch (err) {
       failures.push(mode + ": " + errorMessage(err));
+      failedModes.push(mode);
     }
   }
   if (failures.length) {
-    syncError = failures.join(" ");
-    // A failed sync never wipes what is already on screen: the in-memory
-    // lists (and the localStorage cache) stay, and the failure surfaces
-    // as a stale notice instead of empty states. (Round 7: a rate-limit
-    // failure on a fresh load used to leave the app blank — zeros and
-    // "No Buffer posts loaded" — even though good data existed.)
     const rateLimited = failures.some((f) => /rate limit/i.test(f));
-    if (rateLimited) armRateLimitBackoff();
+    if (rateLimited) armRateLimitBackoff(failedModes);
     const hasData =
       channels.length > 0 || queue.length > 0 || history.length > 0;
+    // A failed sync never wipes what is already on screen: the in-memory
+    // lists (and the localStorage cache) stay, and the failure surfaces
+    // as a stale notice instead of empty states.
     if (hasData) {
-      throw new Error(
+      syncError =
         "Buffer sync failed" +
-          (rateLimited ? " (rate limit)" : "") +
-          " — showing your last synced posts from " +
-          (lastSync ? date(lastSync) : "an earlier sync") +
-          (rateLimited ? ". Retrying automatically." : ". Refresh again in a moment."),
-      );
+        (rateLimited ? " (rate limit)" : "") +
+        " — showing your last synced posts from " +
+        (lastSync ? date(lastSync) : "an earlier sync") +
+        (rateLimited
+          ? ". Retrying automatically."
+          : ". Refresh again in a moment.");
+      throw new Error(syncError);
     }
-    throw new Error("Buffer sync partly failed: " + failures.join(" "));
+    // No data at all (fresh browser, cache never populated): the old
+    // "Buffer sync partly failed" wording must never reach the user — it
+    // is what the owner saw on Dec 1, 23:31, on a desktop tab whose
+    // cache had never been saved because every sync had hit the limit.
+    // The app shows the honest no-data state and keeps retrying.
+    syncError =
+      "Buffer sync failed" +
+      (rateLimited ? " (rate limit)" : "") +
+      " — no posts loaded yet. " +
+      (rateLimited
+        ? "Buffer's limit clears in a few minutes; retrying automatically. Your posts will appear once the sync succeeds."
+        : "Refresh again in a moment.");
+    throw new Error(syncError);
   }
   syncAutoRetriesLeft = SYNC_AUTO_RETRIES;
+  retryDelayIndex = 0;
+  syncEpoch += 1;
 }
 async function verifyAccount() {
   const current = await auth.getUser();
@@ -2773,6 +2821,10 @@ app.addEventListener("click", (event) => {
     render();
     return;
   }
+  if (action === "reload-app") {
+    location.reload();
+    return;
+  }
   if (action === "today" || action === "settings") {
     navigate(action === "today" ? "today" : "settings");
     return;
@@ -3620,6 +3672,44 @@ function registerServiceWorker() {
     /* Optional registration. */
   }
 }
+// New-deploy detection (round 8): a long-lived tab must not sit on a
+// stale build forever. The build writes public/version.json with its commit
+// SHA; the client stores the last-seen SHA and, when it changes, offers a
+// reload instead of silently running old code. Round 7 changed no
+// service-worker bytes, so no worker update fired and a tab open since
+// before that deploy kept the old chunk — the owner saw the old
+// "partly failed" banner at 23:31 after round 7 had shipped. The check is
+// best-effort and silent: no network, no file, or no storage means no
+// notice, never an error.
+const BUILD_FINGERPRINT_KEY = "ghostpost-build-v1";
+let updateAvailable = false;
+async function checkForUpdate() {
+  try {
+    if (typeof fetch !== "function" || typeof localStorage === "undefined")
+      return;
+    const response = await fetch("/version.json", { cache: "no-store" });
+    if (!response || !response.ok) return;
+    const data = (await response.json()) as { build?: unknown };
+    const build = typeof data?.build === "string" ? data.build : "";
+    if (!build) return;
+    const seen = localStorage.getItem(BUILD_FINGERPRINT_KEY);
+    if (!seen) {
+      localStorage.setItem(BUILD_FINGERPRINT_KEY, build);
+      return;
+    }
+    if (seen !== build) {
+      // Record the new build now, so the notice shows exactly once: after
+      // the user reloads, the stored fingerprint already matches and the
+      // banner does not come back on every load. (Round 8 probe catch:
+      // without this the banner reappeared after every reload.)
+      localStorage.setItem(BUILD_FINGERPRINT_KEY, build);
+      updateAvailable = true;
+      render();
+    }
+  } catch {
+    /* Version check is optional. */
+  }
+}
 async function init() {
   applyTheme();
   const query = new URLSearchParams(location.search);
@@ -3691,7 +3781,12 @@ async function init() {
   render();
   startHeroWander();
   registerServiceWorker();
-  if (user && linked && !reconnect) await run(refreshBuffer);
+  void checkForUpdate();
+  document.addEventListener("visibilitychange", () => {
+    void checkForUpdate();
+  });
+  if (user && linked && !reconnect)
+    await run(() => refreshBuffer({ skipLoadedChannels: true }));
 }
 function historyReplace() {
   window.history.replaceState(null, "", "/" + location.hash);

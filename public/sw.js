@@ -3,6 +3,8 @@
 // Caching rules, in order:
 // - API and auth routes are NEVER cached or intercepted: Buffer data,
 //   sign-in and sync stay live. A stale queue is worse than no queue.
+// - /version.json is also never intercepted: the client's new-deploy check
+//   (round 8) must always read the live file, never a cached copy.
 // - App-shell navigations are network-first with the cached shell as the
 //   offline fallback, so the installed app still opens without a connection.
 // - `/_next/static/*` chunks are hashed and immutable, so they are
@@ -15,8 +17,11 @@
 // activate, so a new deploy takes over on the next load; old versioned
 // caches are deleted on activate. The page reloads once when an update
 // takes control (see registerServiceWorker in src/main.ts) so nobody sits
-// on a stale shell.
-const CACHE_VERSION = "ghostpost-v1";
+// on a stale shell. CACHE_VERSION is bumped whenever this file changes;
+// round 8 also added the client's version.json check, because a deploy
+// that touches no worker bytes installs no new worker and a long-lived tab
+// would otherwise keep the old app code indefinitely.
+const CACHE_VERSION = "ghostpost-v2";
 const SHELL_CACHE = `ghostpost-shell-${CACHE_VERSION}`;
 const STATIC_CACHE = `ghostpost-static-${CACHE_VERSION}`;
 const SHELL_URLS = ["/", "/manifest.webmanifest", "/icon.svg"];
@@ -54,8 +59,13 @@ self.addEventListener("fetch", (event) => {
   const request = event.request;
   if (request.method !== "GET") return;
   const url = new URL(request.url);
-  // API and auth stay live — never serve them from a cache.
-  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/auth/"))
+  // API, auth and the deploy fingerprint stay live — never serve them
+  // from a cache.
+  if (
+    url.pathname.startsWith("/api/") ||
+    url.pathname.startsWith("/auth/") ||
+    url.pathname === "/version.json"
+  )
     return;
   if (url.origin !== self.location.origin) return;
 

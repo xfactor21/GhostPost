@@ -50,13 +50,13 @@ const call = async (method, path, body, who = A, extra = {}) => {
   };
 };
 const clearLimits = () => tables.delete("request_limits");
-async function seed(expiresAt = Date.now() + 3600000) {
+async function seed(expiresAt = Date.now() + 3600000, who = A) {
   clearLimits();
   await db.tx.update("buffer_connections", [
     {
-      id: hash(A),
+      id: hash(who),
       record: {
-        ownerId: A,
+        ownerId: who,
         version: nonce(),
         connectedAt: Date.now(),
         expiresAt,
@@ -76,7 +76,9 @@ let refreshes = 0,
   apiFailure = 0,
   refreshFailure = false,
   gate = null,
-  release;
+  release,
+  graphCalls = 0,
+  accountQueries = 0;
 globalThis.fetch = async (target, options) => {
   if (target === "https://auth.buffer.com/token") {
     if (options.body.get("grant_type") === "refresh_token") {
@@ -96,6 +98,8 @@ globalThis.fetch = async (target, options) => {
   assert.equal(target, "https://api.buffer.com");
   if (apiFailure) return new Response("{}", { status: apiFailure });
   const { query } = JSON.parse(options.body);
+  graphCalls++;
+  if (query.includes("GhostPostAccount")) accountQueries++;
   assert.equal(query.includes("mutation"), false);
   const data = query.includes("GhostPostAccount")
     ? {
@@ -422,6 +426,28 @@ test("Buffer read service normalizes channels, paginates posts, validates org ow
   assert.equal(
     (await call("POST", "/api/buffer/sync", { mode: "channels" })).status,
     200,
+  );
+});
+test("one refresh resolves the Buffer account once, not once per sync mode", async () => {
+  // Round 8: the account/org query is identical for every mode in a
+  // refresh, so the server caches it per user. Without the cache a full
+  // refresh cost 3 mode calls x 2 GraphQL each against Buffer's 150 / 15
+  // min Free budget. User B is fresh here, so the cache starts cold.
+  await seed(Date.now() + 3600000, B);
+  const graphBefore = graphCalls;
+  const accountBefore = accountQueries;
+  for (const mode of ["channels", "queue", "history"]) {
+    const r = await call("POST", "/api/buffer/sync", { mode }, B);
+    assert.equal(r.status, 200, mode + " sync succeeds");
+  }
+  assert.equal(
+    accountQueries - accountBefore,
+    1,
+    "one account query for three mode syncs",
+  );
+  assert.ok(
+    graphCalls - graphBefore <= 4,
+    "three mode queries plus at most one account query",
   );
 });
 test("concurrent token refresh makes exactly one exchange and stores rotated tokens", async () => {

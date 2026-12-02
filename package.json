@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "prebuild": "node scripts/write-version.mjs",
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --loader ./tests/loader.mjs --test tests/backend.test.mjs tests/store.test.ts && npm run test:oauth && npm run test:domain && npm run test:media && npm run test:ui",

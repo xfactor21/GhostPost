@@ -595,6 +595,33 @@ const trackedSync = (fn: (ctx: RouterContext) => Promise<RouterResponse>) =>
     }
   });
 
+// Account/org resolution is identical for every sync mode in one refresh,
+// so it is cached in memory per user for 5 minutes. One refreshBuffer used
+// to cost 3 mode calls x 2 GraphQL each (account + mode) against Buffer's
+// 150-requests / 15-min Free budget; the cache takes a full refresh to 3
+// mode queries + 1 account query, and a routine refresh (channels already
+// loaded) to fewer still. (Round 8: the capture session burned the budget
+// and the retries re-burned it.) The token is per-user and stable within
+// its lifetime, and the account data does not change when it rotates.
+const ACCOUNT_CACHE_TTL_MS = 300000;
+const accountCache = new Map<
+  string,
+  { at: number; account: { id: string; organizations: Organization[] } }
+>();
+async function cachedAccount(userId: string, token: string) {
+  const hit = accountCache.get(userId);
+  if (hit && Date.now() - hit.at < ACCOUNT_CACHE_TTL_MS)
+    return { account: hit.account };
+  const { account } = await graph<{
+    account: { id: string; organizations: Organization[] };
+  }>(
+    token,
+    "query GhostPostAccount { account { id organizations { id name } } }",
+  );
+  accountCache.set(userId, { at: Date.now(), account });
+  return { account };
+}
+
 export const handler = router({
   "GET /api/_healthcheck": [
     secured(async () => {
@@ -924,12 +951,7 @@ export const handler = router({
         throw new PublicError("Unknown sync mode.");
       await cooldown(user!.userId, "sync_" + mode, 4000);
       const token = await accessToken(user!.userId);
-      const { account } = await graph<{
-        account: { id: string; organizations: Organization[] };
-      }>(
-        token,
-        "query GhostPostAccount { account { id organizations { id name } } }",
-      );
+      const { account } = await cachedAccount(user!.userId, token);
       const orgs = account.organizations;
       const org =
         orgs.find((item) => item.id === request.organizationId) ||
