@@ -18,13 +18,21 @@ export const posts = [0, 1, 2].flatMap((c) =>
     text: `Campaign ${c} ${channel.service} original caption`,
     sentAt: new Date(Date.UTC(2026, 10, 14, 12, c, 20 + i)).toISOString(),
     createdAt: "2026-11-13T00:00:00Z",
-    assets: [0, 1].map((j) => ({
-      id: null,
-      key: `asset${c}${i}${j}`,
-      mimeType: "image/png",
-      source: "https://example.invalid/original.png",
-      thumbnail: "https://example.invalid/thumb.png",
-    })),
+    assets: [0, 1].map((j) => {
+      // One video post with no Buffer thumbnail: the case the owner
+      // reported — its card must still show a real thumbnail (the video's
+      // own first frame), not an empty tile.
+      const noPosterVideo = c === 0 && i === 0 && j === 0;
+      return {
+        id: null,
+        key: `asset${c}${i}${j}`,
+        mimeType: noPosterVideo ? "video/mp4" : "image/png",
+        source: noPosterVideo
+          ? "https://example.invalid/clip.mp4"
+          : "https://example.invalid/original.png",
+        thumbnail: noPosterVideo ? "" : "https://example.invalid/thumb.png",
+      };
+    }),
   })),
 );
 export const state = {

@@ -794,6 +794,111 @@ test("BUFFER view shows every loaded post as its own card with media and the thr
     );
   input(document.querySelector("#search"), "");
 });
+test("BUFFER video post with no Buffer thumbnail shows the video's own first frame", async () => {
+  location.hash = "#buffer";
+  window.dispatchEvent(new window.Event("hashchange"));
+  const cards = [...document.querySelectorAll(".buffer-card")];
+  const videoCard = cards.find((card) =>
+    card.querySelector('.buffer-thumb video[data-buffer-thumb]'),
+  );
+  assert.ok(videoCard, "a video card renders a video thumbnail");
+  const video = videoCard.querySelector(".buffer-thumb video");
+  assert.equal(
+    video.getAttribute("src"),
+    "https://example.invalid/clip.mp4",
+    "video thumbnail loads Buffer's direct file, not the proxy",
+  );
+  assert.equal(video.getAttribute("preload"), "metadata");
+  assert.ok(video.hasAttribute("muted"), "muted: a still, never autoplay");
+  assert.match(
+    video.getAttribute("data-proxy-src"),
+    /^\/api\/buffer\/media\//,
+    "the proxy stays as the onerror fallback",
+  );
+  assert.ok(
+    videoCard.querySelector(".buffer-thumb-play"),
+    "▶ Video badge stays on the thumbnail",
+  );
+  assert.equal(
+    videoCard.querySelector(".buffer-thumb-empty"),
+    null,
+    "no empty tile for a video that has a file",
+  );
+  // The History/queue gallery uses the direct URL first too.
+  location.hash = "#history";
+  window.dispatchEvent(new window.Event("hashchange"));
+  const galleryImg = document.querySelector(
+    '.media-attachment img[data-media-preview]',
+  );
+  assert.ok(galleryImg, "gallery image renders");
+  assert.match(
+    galleryImg.getAttribute("src"),
+    /^https:\/\/example\.invalid\//,
+    "gallery image loads Buffer's direct URL first",
+  );
+  assert.match(
+    galleryImg.getAttribute("data-proxy-src"),
+    /^\/api\/buffer\/media\//,
+    "gallery image keeps the proxy as its fallback",
+  );
+});
+test("guide never auto-opens: dismiss once and it stays closed across views", async () => {
+  // Open it the only way it opens — a tap on Guide.
+  click('[data-action="coach-open"]');
+  assert.ok(document.querySelector(".coach-card"), "guide opens on tap");
+  click('[data-action="coach-dismiss"]');
+  assert.equal(document.querySelector(".coach-card"), null, "guide closes");
+  for (const view of ["schedule", "history", "workshop", "buffer", "today"]) {
+    location.hash = "#" + view;
+    window.dispatchEvent(new window.Event("hashchange"));
+    assert.equal(
+      document.querySelector(".coach-card"),
+      null,
+      `guide stays closed after moving to ${view}`,
+    );
+  }
+});
+test("guide hint bubble shows once on a fresh load and never again after dismissal", async () => {
+  const { maybeShowGuideHint } = await import("../src/main.ts");
+  const stubStorage = globalThis.localStorage;
+  const stored = new Map();
+  globalThis.localStorage = {
+    getItem: (key) => (stored.has(key) ? stored.get(key) : null),
+    setItem: (key, value) => {
+      stored.set(key, String(value));
+    },
+    removeItem: (key) => {
+      stored.delete(key);
+    },
+  };
+  try {
+    maybeShowGuideHint();
+    location.hash = "#today";
+    window.dispatchEvent(new window.Event("hashchange"));
+    const bubble = document.querySelector(".guide-bubble");
+    assert.ok(bubble, "hint bubble shows on initial load");
+    assert.match(bubble.textContent, /Tap me for hints/);
+    // Dismissing the bubble keeps it gone — even if the hint is
+    // re-evaluated (a later load) or the user changes views.
+    click(".guide-bubble-dismiss");
+    assert.equal(document.querySelector(".guide-bubble"), null);
+    assert.equal(
+      stored.get("ghostpost-guide-hint-v2:dom-user"),
+      "seen",
+      "dismissal persists",
+    );
+    maybeShowGuideHint();
+    location.hash = "#buffer";
+    window.dispatchEvent(new window.Event("hashchange"));
+    assert.equal(
+      document.querySelector(".guide-bubble"),
+      null,
+      "bubble never reappears after dismissal",
+    );
+  } finally {
+    globalThis.localStorage = stubStorage;
+  }
+});
 test("profile menu shows name and email, and Update info saves the display name", async () => {
   const menuButton = document.querySelector('[data-action="profile-menu"]');
   assert.ok(menuButton, "account button opens the profile menu");

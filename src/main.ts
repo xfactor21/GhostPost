@@ -151,6 +151,9 @@ let toastTimer: ReturnType<typeof setTimeout>;
 let coachVisible = false;
 let guidePage = 0;
 let coachPending = false;
+// One-time "Tap me for hints" bubble above the Guide button. It shows once
+// on initial load and never again after dismissal — it is not tied to a view.
+let guideHintVisible = false;
 let queueSelected = new Set<string>();
 let bulkPrepareRemaining: Post[] = [];
 let bulkPrepareDone = 0;
@@ -161,13 +164,39 @@ let batchSourceId = "";
 let expandedCampaigns = new Set<string>();
 const selectedCampaignVersion = new Map<string, string>();
 const mediaSelected = new Map<string, Set<string>>();
+// One media attachment in the History/queue/prepare gallery. Direct Buffer
+// URLs first, the authenticated media proxy as the one-shot onerror fallback
+// (see the app error listener) — the gallery used to route everything
+// through the proxy only, so a fragile proxy chain left cards with broken
+// previews even when Buffer's own file was fine. Videos show their first
+// frame when Buffer gave no poster; audio loads its direct file.
+function mediaAttachment(asset: MediaAsset, post: Post, index: number) {
+  const proxy = (thumbnail: boolean) =>
+    mediaPath(post.id, asset.key, thumbnail);
+  if (asset.mimeType.startsWith("video/")) {
+    const direct = asset.source ? escape(asset.source) : "";
+    const poster = asset.thumbnail ? escape(asset.thumbnail) : "";
+    return `<video controls preload="metadata" ${poster ? `poster="${poster}" ` : ""}src="${direct || escape(proxy(false))}" ${direct ? `data-media-preview data-proxy-src="${escape(proxy(false))}" ` : ""}aria-label="Video attachment ${index + 1}"></video>`;
+  }
+  if (asset.mimeType.startsWith("audio/")) {
+    const direct = asset.source ? escape(asset.source) : "";
+    return `<audio controls preload="none" src="${direct || escape(proxy(false))}" aria-label="Audio attachment ${index + 1}"></audio>`;
+  }
+  if (asset.thumbnail || asset.mimeType.startsWith("image/")) {
+    const direct = asset.thumbnail || asset.source;
+    if (!direct)
+      return `<img loading="lazy" src="${escape(proxy(false))}" alt="Attachment ${index + 1} preview" data-media-preview>`;
+    return `<img loading="lazy" src="${escape(direct)}" alt="Attachment ${index + 1} preview" data-media-preview data-proxy-src="${escape(proxy(Boolean(asset.thumbnail)))}">`;
+  }
+  return "<p>Preview unavailable</p>";
+}
 function mediaPreview(post: Post) {
   const assets = post.assets || [];
   if (!assets.length)
     return `<div class="campaign-media-empty"><small>No media returned for this platform version.</small></div>`;
   const selected =
     mediaSelected.get(post.id) || new Set(assets.map((a) => a.key));
-  return `<section class="media-gallery" aria-label="Media for this platform version"><div class="media-grid">${assets.map((asset, index) => `<figure class="media-attachment"><label class="check"><input type="checkbox" data-media-post="${escape(post.id)}" data-media-key="${escape(asset.key)}" ${selected.has(asset.key) ? "checked" : ""}>Attachment ${index + 1}</label>${asset.mimeType.startsWith("video/") ? `<video controls preload="none" ${asset.thumbnail ? `poster="${escape(mediaPath(post.id, asset.key, true))}"` : ""} src="${escape(mediaPath(post.id, asset.key))}" aria-label="Video attachment ${index + 1}"></video>` : asset.mimeType.startsWith("audio/") ? `<audio controls preload="none" src="${escape(mediaPath(post.id, asset.key))}" aria-label="Audio attachment ${index + 1}"></audio>` : asset.thumbnail || asset.mimeType.startsWith("image/") ? `<img loading="lazy" src="${escape(mediaPath(post.id, asset.key, Boolean(asset.thumbnail)))}" alt="Attachment ${index + 1} preview" data-media-preview>` : "<p>Preview unavailable</p>"}<figcaption>${escape(asset.mimeType)}<div class="actions">${button("Download", "download-asset", `data-id="${escape(post.id)}" data-key="${escape(asset.key)}"`, "subtle")}${link(asset.source, "Open source")}</div></figcaption></figure>`).join("")}</div><div class="actions">${button("Download selected media", "download-selected", `data-id="${escape(post.id)}"`, "subtle")}${button("Refresh source media", "refresh-source", `data-id="${escape(post.id)}"`, "text-button")}</div><small>Downloads use media returned by Buffer. Expired files or source pages may require opening the source link. Up to 50 MB per file or ZIP; downloads do not upload or publish anything.</small></section>`;
+  return `<section class="media-gallery" aria-label="Media for this platform version"><div class="media-grid">${assets.map((asset, index) => `<figure class="media-attachment"><label class="check"><input type="checkbox" data-media-post="${escape(post.id)}" data-media-key="${escape(asset.key)}" ${selected.has(asset.key) ? "checked" : ""}>Attachment ${index + 1}</label>${mediaAttachment(asset, post, index)}<figcaption>${escape(asset.mimeType)}<div class="actions">${button("Download", "download-asset", `data-id="${escape(post.id)}" data-key="${escape(asset.key)}"`, "subtle")}${link(asset.source, "Open source")}</div></figcaption></figure>`).join("")}</div><div class="actions">${button("Download selected media", "download-selected", `data-id="${escape(post.id)}"`, "subtle")}${button("Refresh source media", "refresh-source", `data-id="${escape(post.id)}"`, "text-button")}</div><small>Downloads use media returned by Buffer. Expired files or source pages may require opening the source link. Up to 50 MB per file or ZIP; downloads do not upload or publish anything.</small></section>`;
 }
 function visibleGroups() {
   return campaignGroups(filtered(view === "history" ? history : queue));
@@ -398,8 +427,15 @@ const guide: Record<
       tip: "The calendar dots are pink for GhostPost reminders and mint for Buffer scheduled posts.",
     },
   };
-function coachKey() {
-  return "ghostpost-tour-v1:" + (user?.userId || "guest") + ":" + view;
+// Standing rule (Dec 1): the guide NEVER opens on its own. It opens only
+// when the user taps Guide — or a Guide tap that was queued behind a task
+// dialog. There is one global "seen" key, not one per view: the old per-view
+// keys are why dismissing on one page let the guide pop up again on the next.
+function guideSeenKey() {
+  return "ghostpost-guide-v2:" + (user?.userId || "guest");
+}
+function guideHintKey() {
+  return "ghostpost-guide-hint-v2:" + (user?.userId || "guest");
 }
 const guidePageForView = (v: View) =>
   ({
@@ -448,21 +484,52 @@ const guidePages: {
     tip: "One click opens one tab — allow pop-ups for this site to open them all.",
   },
 ];
-function showCoach(force = false) {
+// Opens only on an explicit user tap (force). A plain call does nothing:
+// no auto-open on load, on view change, or after scrolling through pages.
+export function showCoach(force = false) {
+  if (!force) return;
   guidePage = guidePageForView(view);
+  coachVisible = true;
+  guideHintVisible = false;
   try {
-    coachVisible = force || localStorage.getItem(coachKey()) !== "seen";
+    localStorage.setItem(guideHintKey(), "seen");
   } catch {
-    coachVisible = force;
+    /* Optional guide preference. */
   }
 }
 function dismissCoach() {
   try {
-    localStorage.setItem(coachKey(), "seen");
+    localStorage.setItem(guideSeenKey(), "seen");
+    localStorage.setItem(guideHintKey(), "seen");
   } catch {
     /* Optional guide preference. */
   }
   coachVisible = false;
+  guideHintVisible = false;
+}
+// Initial load only: show the one-time hint bubble, unless it was already
+// dismissed (or the guide was already opened). Never called on navigation,
+// so it cannot reappear when the user changes pages.
+export function maybeShowGuideHint() {
+  try {
+    guideHintVisible =
+      localStorage.getItem(guideHintKey()) !== "seen" &&
+      localStorage.getItem(guideSeenKey()) !== "seen";
+  } catch {
+    guideHintVisible = true;
+  }
+}
+function dismissGuideHint() {
+  try {
+    localStorage.setItem(guideHintKey(), "seen");
+  } catch {
+    /* Optional guide preference. */
+  }
+  guideHintVisible = false;
+}
+function guideHintPanel() {
+  if (!guideHintVisible || coachVisible || prepare || batchPost) return "";
+  return `<div class="guide-bubble"><button type="button" class="guide-bubble-open" data-action="coach-open" aria-label="Open the guide"><span class="guide-bubble-ghost" aria-hidden="true">${ghost}</span><span>Tap me for hints</span></button><button type="button" class="guide-bubble-dismiss" data-action="guide-hint-dismiss" aria-label="Dismiss the guide hint">✕</button></div>`;
 }
 function maybeOpenPendingGuide() {
   if (!coachPending) return;
@@ -951,10 +1018,21 @@ function bufferThumb(post: Post) {
     return `<div class="buffer-thumb buffer-thumb-empty" aria-hidden="true"><span>No media</span></div>`;
   const proxy = (thumbnail: boolean) =>
     mediaPath(post.id, asset.key, thumbnail);
-  if (asset.mimeType.startsWith("video/"))
-    return asset.thumbnail
-      ? `<div class="buffer-thumb"><img loading="lazy" referrerpolicy="no-referrer" src="${escape(asset.thumbnail)}" data-buffer-thumb data-proxy-src="${escape(proxy(true))}" alt="Video thumbnail"><span class="buffer-thumb-play">▶ Video</span>${more}</div>`
-      : `<div class="buffer-thumb buffer-thumb-empty" aria-hidden="true"><span>▶ Video</span>${more}</div>`;
+  if (asset.mimeType.startsWith("video/")) {
+    if (asset.thumbnail)
+      return `<div class="buffer-thumb"><img loading="lazy" referrerpolicy="no-referrer" src="${escape(asset.thumbnail)}" data-buffer-thumb data-proxy-src="${escape(proxy(true))}" alt="Video thumbnail"><span class="buffer-thumb-play">▶ Video</span>${more}</div>`;
+    // Buffer returned no poster for this video — the card used to show an
+    // empty "▶ Video" tile and never even tried to load anything. Let the
+    // browser show the video's own first frame instead: a <video> with
+    // preload="metadata" and no poster displays frame 0 once metadata loads.
+    // That is a real thumbnail from the post itself, never placeholder art.
+    // If the direct file fails, the shared onerror handler retries once
+    // through the media proxy, then degrades to the honest empty state.
+    const direct = asset.source ? escape(asset.source) : "";
+    if (!direct)
+      return `<div class="buffer-thumb buffer-thumb-empty" aria-hidden="true"><span>▶ Video</span>${more}</div>`;
+    return `<div class="buffer-thumb"><video preload="metadata" muted playsinline disablepictureinpicture referrerpolicy="no-referrer" src="${direct}" data-buffer-thumb data-proxy-src="${escape(proxy(false))}" aria-label="Video thumbnail"></video><span class="buffer-thumb-play">▶ Video</span>${more}</div>`;
+  }
   if (asset.mimeType.startsWith("audio/"))
     return `<div class="buffer-thumb buffer-thumb-empty" aria-hidden="true"><span>♪ Audio</span>${more}</div>`;
   // Images: prefer the smaller thumbnail file Buffer generated; fall back
@@ -1235,7 +1313,7 @@ function render() {
   const focus = document.activeElement as HTMLInputElement | null;
   const focusId = focus?.id;
   const selection = focus?.selectionStart;
-  app.innerHTML = `<header class="topbar"><a href="#today" class="wordmark"><span class="brand-ghost">${ghost}</span><span>Ghost<span class="pink">Post</span><small>by planet.X <b>✕</b> <i>v0.4.0 · alpha</i></small></span></a><nav aria-label="Workspace">${navigation()}</nav><div class="account">${badge(linked ? "Buffer connected" : configured ? "Buffer not connected" : "Buffer setup needed", linked ? "good" : "")}<div class="profile-menu-wrap">${button(user ? escape(user.name?.split(" ")[0] || "Account") : "Sign in", user ? "profile-menu" : "signin", busy ? "disabled" : "", "subtle")}${profileMenuOpen && user ? profileMenu() : ""}</div>${themeToggle()}</div><a class="planetx-link" href="https://www.planet-x.co/apps" target="_blank" rel="noopener noreferrer" aria-label="planet.X App Lab — try more apps from planet.X"><span class="planetx-mark" aria-hidden="true">${planetXMark}</span><span class="planetx-word">planet<span class="pink">.X</span><small>App Lab</small></span></a></header>${!user ? `<div class="signin-banner"><span><strong>Your publishing flow starts here.</strong> Sign in for private drafts, destinations and Buffer activity.</span>${button("Sign in to GhostPost", "signin", busy ? "disabled" : "", "primary")}</div>` : ""}${message ? `<div class="alert" role="alert"><span>${escape(message)}</span>${button("Dismiss", "dismiss", "", "text-button")}</div>` : ""}${!navigator.onLine ? '<div class="alert">You’re offline. Keep this page open to preserve unsaved text. Saving and Buffer sync need a connection.</div>' : ""}<div class="workspace">${timeline()}<main id="main" tabindex="-1">${{ today: todayView, queue: queueView, composer: composerView, history: historyView, settings: settingsView, workshop: workshopView, buffer: bufferView, schedule: scheduleView }[view]()}</main>${insightsPanel()}</div>${dock()}${preparePanel()}${batchPanel()}${coachPanel()}`;
+  app.innerHTML = `<header class="topbar"><a href="#today" class="wordmark"><span class="brand-ghost">${ghost}</span><span>Ghost<span class="pink">Post</span><small>by planet.X <b>✕</b> <i>v0.4.0 · alpha</i></small></span></a><nav aria-label="Workspace">${navigation()}</nav><div class="account">${badge(linked ? "Buffer connected" : configured ? "Buffer not connected" : "Buffer setup needed", linked ? "good" : "")}<div class="profile-menu-wrap">${button(user ? escape(user.name?.split(" ")[0] || "Account") : "Sign in", user ? "profile-menu" : "signin", busy ? "disabled" : "", "subtle")}${profileMenuOpen && user ? profileMenu() : ""}</div>${themeToggle()}</div><a class="planetx-link" href="https://www.planet-x.co/apps" target="_blank" rel="noopener noreferrer" aria-label="planet.X App Lab — try more apps from planet.X"><span class="planetx-mark" aria-hidden="true">${planetXMark}</span><span class="planetx-word">planet<span class="pink">.X</span><small>App Lab</small></span></a></header>${!user ? `<div class="signin-banner"><span><strong>Your publishing flow starts here.</strong> Sign in for private drafts, destinations and Buffer activity.</span>${button("Sign in to GhostPost", "signin", busy ? "disabled" : "", "primary")}</div>` : ""}${message ? `<div class="alert" role="alert"><span>${escape(message)}</span>${button("Dismiss", "dismiss", "", "text-button")}</div>` : ""}${!navigator.onLine ? '<div class="alert">You’re offline. Keep this page open to preserve unsaved text. Saving and Buffer sync need a connection.</div>' : ""}<div class="workspace">${timeline()}<main id="main" tabindex="-1">${{ today: todayView, queue: queueView, composer: composerView, history: historyView, settings: settingsView, workshop: workshopView, buffer: bufferView, schedule: scheduleView }[view]()}</main>${insightsPanel()}</div>${dock()}${preparePanel()}${batchPanel()}${coachPanel()}${guideHintPanel()}`;
   if (
     focusId &&
     [
@@ -1381,7 +1459,6 @@ function navigate(next: View) {
   }
   location.hash = next;
   view = next;
-  showCoach();
   render();
 }
 // Quiet clipboard write: true when the text reached the clipboard. The
@@ -1710,6 +1787,15 @@ app.addEventListener(
       return;
     }
     if (target.matches("[data-media-preview],.media-attachment video")) {
+      // Direct URL first; retry once through the media proxy before giving
+      // up and showing the "Preview unavailable" note.
+      const media = target as HTMLImageElement | HTMLVideoElement;
+      const proxy = media.dataset.proxySrc;
+      if (proxy && !media.dataset.proxyTried) {
+        media.dataset.proxyTried = "1";
+        media.src = proxy;
+        return;
+      }
       target.setAttribute(
         "aria-label",
         "Preview unavailable. Try Refresh source media or Open source.",
@@ -1901,6 +1987,11 @@ app.addEventListener("click", (event) => {
   }
   if (action === "coach-dismiss") {
     dismissCoach();
+    render();
+    return;
+  }
+  if (action === "guide-hint-dismiss") {
+    dismissGuideHint();
     render();
     return;
   }
@@ -2913,7 +3004,6 @@ window.addEventListener("hashchange", () => {
       statusFilter = "";
     }
     view = next;
-    showCoach();
   }
   render();
 });
@@ -3037,7 +3127,7 @@ async function init() {
     ? (location.hash.slice(1) as View)
     : "today";
   booting = false;
-  showCoach();
+  maybeShowGuideHint();
   render();
   startHeroWander();
   if (user && linked && !reconnect) await run(refreshBuffer);
