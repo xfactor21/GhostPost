@@ -26,8 +26,30 @@ window.HTMLElement.prototype.reportValidity = () => true;
 let copied = "",
   navigated = "",
   confirmResult = true;
+// History stub for the PWA back-button layers: a minimal entry stack.
+// It models a real browser: assigning location.hash pushes a new entry
+// (so view navigations are entries, like in a real browser), pushState
+// records the current hash with the entry, and back() is async — it steps
+// to the previous entry on the next task, dispatches popstate (with that
+// entry's state), and only changes the hash — and fires hashchange — when
+// the landed entry's hash differs. back() writes the backing field
+// directly so stepping back never records a spurious new entry.
+// (Synchronous back() would interleave with the app's own syncLayers and
+// mis-model the real sequencing.)
+const historyEntries = [{ hash: "#history", state: null }];
+let historyIndex = 0;
 const location = {
-  hash: "#history",
+  _hash: "#history",
+  get hash() {
+    return this._hash;
+  },
+  set hash(value) {
+    if (value === this._hash) return;
+    this._hash = value;
+    historyEntries.splice(historyIndex + 1);
+    historyEntries.push({ hash: value, state: null });
+    historyIndex = historyEntries.length - 1;
+  },
   search: "",
   reload() {},
   assign(value) {
@@ -74,6 +96,60 @@ window.open = (url) => {
   opened.push(url);
   return openResult;
 };
+const historyStub = {
+  get state() {
+    return historyEntries[historyIndex].state;
+  },
+  get length() {
+    return historyEntries.length;
+  },
+  pushState(state) {
+    historyEntries.splice(historyIndex + 1);
+    historyEntries.push({ hash: location.hash, state });
+    historyIndex = historyEntries.length - 1;
+  },
+  replaceState(state) {
+    historyEntries[historyIndex] = {
+      ...historyEntries[historyIndex],
+      state,
+    };
+  },
+  back() {
+    setTimeout(() => {
+      if (historyIndex === 0) return;
+      historyIndex -= 1;
+      const entry = historyEntries[historyIndex];
+      const pop = new window.Event("popstate");
+      pop.state = entry.state;
+      window.dispatchEvent(pop);
+      if (location._hash !== entry.hash) {
+        location._hash = entry.hash;
+        window.dispatchEvent(new window.Event("hashchange"));
+      }
+    }, 0);
+  },
+};
+globalThis.history = historyStub;
+try {
+  Object.defineProperty(window, "history", {
+    value: historyStub,
+    configurable: true,
+  });
+} catch {
+  window.history = historyStub;
+}
+// Drive a view change the way the app's own navigation does. The
+// location.hash setter records the view entry in the stub stack, exactly
+// like a real browser pushing an entry on a hash change.
+const goTo = (hash) => {
+  location.hash = hash;
+  window.dispatchEvent(new window.Event("hashchange"));
+};
+// Drain any queued history back-steps from earlier tests. A programmatic
+// layer close queues one async back-step, and a test that closed a layer
+// can leave that step pending when the next test starts; draining keeps
+// this test's own back-steps landing where it expects.
+const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 const click = (selector) => {
   const element = document.querySelector(selector);
   assert.ok(element, selector);
@@ -722,6 +798,87 @@ test("workshop ideas start a draft; save, schedule and post-now all designate th
   );
   click('#manual-dialog [data-action="close-prepare"]');
 });
+test("in-app back button appears off home and walks back to home", async () => {
+  await settle();
+  goTo("#today");
+  assert.equal(
+    document.querySelector(".app-back"),
+    null,
+    "no back button on home with nothing open",
+  );
+  // Settings, not Buffer: the Schedule test can leave a day filter active,
+  // and Buffer honours it (an empty grid is the honest result, not a
+  // navigation failure). This test is about the walk home, not the filter.
+  goTo("#settings");
+  assert.ok(document.querySelector(".app-back"), "back button off home");
+  assert.ok(document.querySelector("#install-panel"), "settings page");
+  click(".app-back");
+  await until(() => location.hash === "#today");
+  assert.ok(document.querySelector(".hero-ghost"), "home view again");
+  assert.equal(
+    document.querySelector(".app-back"),
+    null,
+    "back button hides on home",
+  );
+});
+test("system back to a hash-less URL returns to the home view", async () => {
+  await settle();
+  goTo("#settings");
+  assert.ok(document.querySelector(".app-back"), "back button off home");
+  // The entry before the first in-app view has no hash (the user landed
+  // on /), so a real back-step lands on an empty hash — and the view must
+  // follow it home instead of staying on the previous page.
+  location.hash = "";
+  window.dispatchEvent(new window.Event("hashchange"));
+  assert.ok(document.querySelector(".hero-ghost"), "home view again");
+  assert.equal(
+    document.querySelector(".app-back"),
+    null,
+    "back button hides on home",
+  );
+});
+test("in-app back button closes the prepare dialog first", async () => {
+  await settle();
+  goTo("#composer");
+  click('[data-action="prepare-draft"][data-id="draft"]');
+  assert.ok(document.querySelector("#manual-dialog"), "prepare dialog open");
+  assert.ok(
+    document.querySelector(".app-back"),
+    "back button with a dialog open",
+  );
+  click(".app-back");
+  assert.equal(
+    document.querySelector("#manual-dialog"),
+    null,
+    "dialog closes on back",
+  );
+  assert.equal(location.hash, "#composer", "stays on the same view");
+});
+test("system back closes the guide first and stays on the same view", async () => {
+  await settle();
+  goTo("#queue");
+  click('[data-action="coach-open"]');
+  assert.ok(document.querySelector(".coach-card"), "guide open");
+  assert.ok(document.querySelector(".app-back"), "back button with guide open");
+  historyStub.back();
+  await until(() => document.querySelector(".coach-card") === null);
+  assert.equal(location.hash, "#queue", "still on the queue view");
+  assert.ok(
+    document.querySelector(".campaign-card"),
+    "queue content still there",
+  );
+});
+test("in-app back button closes the guide", async () => {
+  goTo("#today");
+  click('[data-action="coach-open"]');
+  assert.ok(document.querySelector(".coach-card"), "guide open");
+  click(".app-back");
+  assert.equal(
+    document.querySelector(".coach-card"),
+    null,
+    "guide closes on back",
+  );
+});
 test("BUFFER view shows every loaded post as its own card with media and the three designations", async () => {
   location.hash = "#buffer";
   window.dispatchEvent(new window.Event("hashchange"));
@@ -1207,4 +1364,58 @@ test("theme toggle switches light and dark and persists the choice", async () =>
     globalThis.localStorage = stubStorage;
     applyTheme();
   }
+});
+
+test("settings install panel offers the real install prompt when the browser does", async () => {
+  let prompted = false;
+  const promptEvent = new window.Event("beforeinstallprompt", {
+    bubbles: true,
+    cancelable: true,
+  });
+  promptEvent.prompt = async () => {
+    prompted = true;
+  };
+  promptEvent.userChoice = Promise.resolve({ outcome: "accepted" });
+  window.dispatchEvent(promptEvent);
+  goTo("#settings");
+  const panel = document.querySelector("#install-panel");
+  assert.ok(panel, "install panel in settings");
+  assert.match(panel.textContent, /Ready to install/);
+  const installButton = panel.querySelector('[data-action="install-app"]');
+  assert.ok(installButton, "real install button, not a dead one");
+  click('#install-panel [data-action="install-app"]');
+  await until(() => prompted);
+  await until(() =>
+    document
+      .querySelector("#toast")
+      ?.textContent.includes("installing"),
+  );
+});
+test("settings install panel is honest when no install prompt is available", async () => {
+  goTo("#settings");
+  const panel = document.querySelector("#install-panel");
+  assert.ok(panel, "install panel in settings");
+  assert.equal(
+    panel.querySelector('[data-action="install-app"]'),
+    null,
+    "no fake install button without a real prompt",
+  );
+  assert.match(panel.textContent, /browser menu/);
+});
+test("theme toggle also moves the theme-color meta", async () => {
+  const meta = document.querySelector('meta[name="theme-color"]');
+  assert.ok(meta, "theme-color meta present");
+  goTo("#today");
+  click('[data-action="theme-toggle"]');
+  assert.equal(
+    document.documentElement.getAttribute("data-theme"),
+    "light",
+  );
+  assert.equal(meta.getAttribute("content"), "#f7f1f9");
+  click('[data-action="theme-toggle"]');
+  assert.equal(
+    document.documentElement.getAttribute("data-theme"),
+    "dark",
+  );
+  assert.equal(meta.getAttribute("content"), "#100b18");
 });

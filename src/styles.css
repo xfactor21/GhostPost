@@ -2809,3 +2809,50 @@ dialog .media-grid {
     min-width: 200px;
   }
 }
+
+/* PWA — in-app back button, install panel, fullscreen safe areas.
+   The installed app runs display: fullscreen with viewport-fit=cover, so
+   it draws under the notch and home indicator; these rules keep the
+   topbar and the dock clear of them. env() falls back to 0px where the
+   browser does not report a safe area, so nothing changes in a tab. */
+.app-back {
+  flex: none;
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text-2);
+  cursor: pointer;
+  line-height: 0;
+}
+.app-back:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+.app-back svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+#install-panel p {
+  margin-bottom: 0;
+}
+.topbar {
+  padding-top: max(17px, env(safe-area-inset-top, 0px));
+}
+.smart-dock {
+  bottom: max(23px, calc(env(safe-area-inset-bottom, 0px) + 11px));
+}
+@media (max-width: 1180px) {
+  .topbar {
+    padding-top: max(15px, env(safe-area-inset-top, 0px));
+  }
+  .smart-dock {
+    bottom: max(14px, env(safe-area-inset-bottom, 0px));
+  }
+}
+@media (max-width: 660px) {
+  .topbar {
+    padding-top: max(14px, env(safe-area-inset-top, 0px));
+  }
+}

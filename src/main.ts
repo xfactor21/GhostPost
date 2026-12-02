@@ -154,6 +154,33 @@ let coachPending = false;
 // One-time "Tap me for hints" bubble above the Guide button. It shows once
 // on initial load and never again after dismissal — it is not tied to a view.
 let guideHintVisible = false;
+// PWA install prompt — the browser fires beforeinstallprompt once the
+// installability criteria are met; the event is held so Settings can show
+// a real Install button instead of a fake one. It can only be used once.
+type BeforeInstallPromptEvent = Event & {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+};
+let installPromptEvent: BeforeInstallPromptEvent | null = null;
+// In-app back navigation — history layers for dialogs and the guide.
+// Views already move through the URL hash, so the system back button walks
+// views on its own. Dialogs and the guide are overlays, not views: when one
+// opens we push a history entry for it, so the system back button closes
+// the top layer first instead of leaving the app. The in-app back button
+// in the header does the same walk, one step at a time.
+// layerStack: open layers, bottom first. layerEntryCurrent: the top
+// layer's entry is still the current history entry (a view step after the
+// layer opened buries it). programmaticBacks: how many back-steps our own
+// programmatic closes have queued — one popstate each, swallowed in turn.
+// A single boolean is not enough: several closes can queue before their
+// popstates arrive, and only the first would be swallowed while the rest
+// would be misread as real back presses closing whatever is open.
+// navSteps: view changes since boot (a deep link has none, so its back
+// button goes home instead of leaving the app).
+let layerStack: string[] = [];
+let layerEntryCurrent = false;
+let programmaticBacks = 0;
+let navSteps = 0;
 let queueSelected = new Set<string>();
 let bulkPrepareRemaining: Post[] = [];
 let bulkPrepareDone = 0;
@@ -621,6 +648,25 @@ const themeIcons = {
 // the toggle still persists the choice going forward.
 const THEME_KEY = "ghostpost-theme-v2";
 let theme: "dark" | "light" = "dark";
+// theme-color follows the app theme (dark #100b18, light #f7f1f9) so the
+// installed app and the browser chrome match the page. The static value
+// in the layout is the dark default; this keeps it live after a toggle.
+const THEME_COLORS = { dark: "#100b18", light: "#f7f1f9" } as const;
+function syncThemeColor() {
+  try {
+    let meta = document.querySelector('meta[name="theme-color"]');
+    if (!meta) {
+      // The layout normally ships this; create it if it is ever missing
+      // so the installed app and browser chrome still match the theme.
+      meta = document.createElement("meta");
+      meta.setAttribute("name", "theme-color");
+      document.head.appendChild(meta);
+    }
+    meta.setAttribute("content", THEME_COLORS[theme]);
+  } catch {
+    /* Optional meta. */
+  }
+}
 export function applyTheme() {
   try {
     localStorage.removeItem("ghostpost-theme");
@@ -630,6 +676,7 @@ export function applyTheme() {
     theme = "dark";
   }
   document.documentElement.dataset.theme = theme;
+  syncThemeColor();
 }
 function themeToggle() {
   const next = theme === "dark" ? "light" : "dark";
@@ -646,6 +693,7 @@ const dockIcons = {
   guide: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><text x="12" y="16.5" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">?</text></svg>`,
 };
 const closeIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
+const backIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const dockButton = (
   icon: string,
   label: string,
@@ -1252,12 +1300,52 @@ const roadmap: { title: string; detail: string }[] = [
       "N new draft, S sync, / search, Esc close, with a help overlay listing them.",
   },
 ];
+// PWA install state, derived live: installed (standalone/fullscreen
+// display mode or iOS standalone), a held beforeinstallprompt event
+// (a real install button is possible), iOS (no prompt event exists —
+// Share → Add to Home Screen is the only route), or anything else (the
+// honest answer is the browser menu).
+function installStatus(): "installed" | "prompt" | "ios" | "browser" {
+  try {
+    if (
+      (navigator as Navigator & { standalone?: boolean }).standalone === true
+    )
+      return "installed";
+    if (
+      typeof matchMedia === "function" &&
+      (matchMedia("(display-mode: standalone)").matches ||
+        matchMedia("(display-mode: fullscreen)").matches)
+    )
+      return "installed";
+  } catch {
+    /* Fall through to the prompt/iOS checks. */
+  }
+  if (installPromptEvent) return "prompt";
+  try {
+    if (/iphone|ipad|ipod/i.test(navigator.userAgent)) return "ios";
+  } catch {
+    /* Fall through. */
+  }
+  return "browser";
+}
+function installPanel() {
+  const status = installStatus();
+  const body =
+    status === "installed"
+      ? `<p>GhostPost is installed on this device — it opens full screen from your home screen.</p>`
+      : status === "prompt"
+        ? `<p>Add GhostPost to your home screen. It opens full screen, with its own back button.</p><div class="actions">${button("Install GhostPost app", "install-app", "", "primary")}</div>`
+        : status === "ios"
+          ? `<p>On iPhone or iPad: tap <strong>Share</strong>, then <strong>Add to Home Screen</strong>. GhostPost will open full screen from your home screen.</p>`
+          : `<p>Install from your browser menu — Chrome: ⋮ → Install GhostPost. Edge: … → Apps → Install GhostPost.</p>`;
+  return `<section class="panel" id="install-panel"><div class="section-row"><h2>Install GhostPost app</h2>${badge(status === "installed" ? "Installed" : status === "prompt" ? "Ready to install" : "Not installed")}</div>${body}</section>`;
+}
 function settingsView() {
   const archived = (["drafts", "destinations", "tasks"] as const).flatMap(
     (kind) =>
       ws[kind].filter((item) => item.archived).map((item) => ({ kind, item })),
   );
-  return `<div class="view-title"><div class="section-label">YOUR WORKSPACE, YOUR RULES</div><h1>Settings<span class="cyan">.</span></h1></div><section class="panel" id="profile-panel"><div class="section-row"><h2>Profile</h2>${badge(user ? "Signed in" : "Signed out", user ? "good" : "")}</div>${user ? `<form id="profile-form"><div class="form-grid">${field("Display name", "name", user.name || "", 'required maxlength="100"')}${field("Email", "email", user.email || "", "readonly", "email")}</div><p class="hint">Your display name shows in the header. Email is set by your sign-in provider — manage it in your Google account.</p><div class="actions"><button class="primary" ${busy ? "disabled" : ""}>Save name</button><a class="button subtle" href="https://myaccount.google.com/profile" target="_blank" rel="noopener noreferrer">Manage in your Google account ↗</a></div></form>` : "<p>Sign in to see your profile.</p>"}</section><section class="panel"><div class="section-row"><h2>Buffer connection</h2>${badge(linked ? (reconnect ? "Reconnect needed" : "Linked") : "Not linked", linked && !reconnect ? "good" : "")}</div><p>${escape(user?.email || user?.name || "Sign in to use a private GhostPost workspace.")}</p><small>Connected: ${connectedAt ? escape(date(connectedAt)) : "Not connected"}</small>${accountId ? `<p class="hint">Buffer account: ${escape(accountId)}</p>` : ""}${readonlyNote}${!configured ? bufferSetup() : ""}<div class="actions">${configured ? button(linked ? "Reconnect Buffer" : "Connect Buffer", "connect", busy ? "disabled" : "", "primary") : button("Check setup again", "check-setup", busy ? "disabled" : "", "subtle")}${button("Refresh channels", "sync", busy || !linked ? "disabled" : "", "subtle")}${linked ? button("Disconnect", "disconnect", busy ? "disabled" : "", "danger-button") : ""}${user ? button("Sign out", "signout", "", "text-button") : ""}</div>${organizations.length > 1 ? `<label>Buffer organization<select id="org">${organizations.map((org) => `<option value="${escape(org.id)}" ${org.id === organizationId ? "selected" : ""}>${escape(org.name)}</option>`).join("")}</select></label>` : ""}<p class="hint">Last successful sync: ${lastSync ? escape(date(lastSync)) : "Not synced yet"}. ${escape(syncError)}</p></section><section class="panel"><h2>Channels</h2>${channels.length ? channels.map((ch) => `<div class="channel"><span class="avatar">${url(ch.avatar) ? `<img src="${escape(url(ch.avatar))}" alt="" referrerpolicy="no-referrer" loading="lazy">` : escape(ch.service.slice(0, 2).toUpperCase())}</span><div><strong>${escape(ch.name)}</strong><small>${escape(ch.service)} · ${escape(ch.timezone)}</small></div>${badge(ch.isDisconnected ? "Disconnected" : ch.isLocked ? "Locked" : ch.isQueuePaused ? "Queue paused" : "Connected", ch.isDisconnected || ch.isLocked ? "bad" : "good")}<small>${ch.canScheduleInBuffer ? "Scheduling allowed in Buffer" : "Scheduling unavailable"}</small></div>`).join("") : '<p class="quiet">No channels loaded. Refresh after connecting Buffer.</p>'}</section><section class="panel"><h2>Manual destinations</h2><p>Reddit, personal profiles, communities, or any HTTPS destination. GhostPost never logs in to these sites for you.</p>${active(
+  return `<div class="view-title"><div class="section-label">YOUR WORKSPACE, YOUR RULES</div><h1>Settings<span class="cyan">.</span></h1></div><section class="panel" id="profile-panel"><div class="section-row"><h2>Profile</h2>${badge(user ? "Signed in" : "Signed out", user ? "good" : "")}</div>${user ? `<form id="profile-form"><div class="form-grid">${field("Display name", "name", user.name || "", 'required maxlength="100"')}${field("Email", "email", user.email || "", "readonly", "email")}</div><p class="hint">Your display name shows in the header. Email is set by your sign-in provider — manage it in your Google account.</p><div class="actions"><button class="primary" ${busy ? "disabled" : ""}>Save name</button><a class="button subtle" href="https://myaccount.google.com/profile" target="_blank" rel="noopener noreferrer">Manage in your Google account ↗</a></div></form>` : "<p>Sign in to see your profile.</p>"}</section>${installPanel()}<section class="panel"><div class="section-row"><h2>Buffer connection</h2>${badge(linked ? (reconnect ? "Reconnect needed" : "Linked") : "Not linked", linked && !reconnect ? "good" : "")}</div><p>${escape(user?.email || user?.name || "Sign in to use a private GhostPost workspace.")}</p><small>Connected: ${connectedAt ? escape(date(connectedAt)) : "Not connected"}</small>${accountId ? `<p class="hint">Buffer account: ${escape(accountId)}</p>` : ""}${readonlyNote}${!configured ? bufferSetup() : ""}<div class="actions">${configured ? button(linked ? "Reconnect Buffer" : "Connect Buffer", "connect", busy ? "disabled" : "", "primary") : button("Check setup again", "check-setup", busy ? "disabled" : "", "subtle")}${button("Refresh channels", "sync", busy || !linked ? "disabled" : "", "subtle")}${linked ? button("Disconnect", "disconnect", busy ? "disabled" : "", "danger-button") : ""}${user ? button("Sign out", "signout", "", "text-button") : ""}</div>${organizations.length > 1 ? `<label>Buffer organization<select id="org">${organizations.map((org) => `<option value="${escape(org.id)}" ${org.id === organizationId ? "selected" : ""}>${escape(org.name)}</option>`).join("")}</select></label>` : ""}<p class="hint">Last successful sync: ${lastSync ? escape(date(lastSync)) : "Not synced yet"}. ${escape(syncError)}</p></section><section class="panel"><h2>Channels</h2>${channels.length ? channels.map((ch) => `<div class="channel"><span class="avatar">${url(ch.avatar) ? `<img src="${escape(url(ch.avatar))}" alt="" referrerpolicy="no-referrer" loading="lazy">` : escape(ch.service.slice(0, 2).toUpperCase())}</span><div><strong>${escape(ch.name)}</strong><small>${escape(ch.service)} · ${escape(ch.timezone)}</small></div>${badge(ch.isDisconnected ? "Disconnected" : ch.isLocked ? "Locked" : ch.isQueuePaused ? "Queue paused" : "Connected", ch.isDisconnected || ch.isLocked ? "bad" : "good")}<small>${ch.canScheduleInBuffer ? "Scheduling allowed in Buffer" : "Scheduling unavailable"}</small></div>`).join("") : '<p class="quiet">No channels loaded. Refresh after connecting Buffer.</p>'}</section><section class="panel"><h2>Manual destinations</h2><p>Reddit, personal profiles, communities, or any HTTPS destination. GhostPost never logs in to these sites for you.</p>${active(
     ws.destinations,
   )
     .map(
@@ -1313,8 +1401,9 @@ function render() {
   const focus = document.activeElement as HTMLInputElement | null;
   const focusId = focus?.id;
   const selection = focus?.selectionStart;
-  app.innerHTML = `<header class="topbar"><a href="#today" class="wordmark"><span class="brand-ghost">${ghost}</span><span>Ghost<span class="pink">Post</span><small>by planet.X <b>✕</b> <i>v0.4.0 · alpha</i></small></span></a><nav aria-label="Workspace">${navigation()}</nav><div class="account">${badge(linked ? "Buffer connected" : configured ? "Buffer not connected" : "Buffer setup needed", linked ? "good" : "")}<div class="profile-menu-wrap">${button(user ? escape(user.name?.split(" ")[0] || "Account") : "Sign in", user ? "profile-menu" : "signin", busy ? "disabled" : "", "subtle")}${profileMenuOpen && user ? profileMenu() : ""}</div>${themeToggle()}</div><a class="planetx-link" href="https://www.planet-x.co/apps" target="_blank" rel="noopener noreferrer" aria-label="planet.X App Lab — try more apps from planet.X"><span class="planetx-mark" aria-hidden="true">${planetXMark}</span><span class="planetx-word">planet<span class="pink">.X</span><small>App Lab</small></span></a></header>${!user ? `<div class="signin-banner"><span><strong>Your publishing flow starts here.</strong> Sign in for private drafts, destinations and Buffer activity.</span>${button("Sign in to GhostPost", "signin", busy ? "disabled" : "", "primary")}</div>` : ""}${message ? `<div class="alert" role="alert"><span>${escape(message)}</span>${button("Dismiss", "dismiss", "", "text-button")}</div>` : ""}${!navigator.onLine ? '<div class="alert">You’re offline. Keep this page open to preserve unsaved text. Saving and Buffer sync need a connection.</div>' : ""}<div class="workspace">${timeline()}<main id="main" tabindex="-1">${{ today: todayView, queue: queueView, composer: composerView, history: historyView, settings: settingsView, workshop: workshopView, buffer: bufferView, schedule: scheduleView }[view]()}</main>${insightsPanel()}</div>${dock()}${preparePanel()}${batchPanel()}${coachPanel()}${guideHintPanel()}`;
-  if (
+  const showBack =
+    view !== "today" || profileMenuOpen || coachVisible || batchPost || prepare;
+  app.innerHTML = `<header class="topbar">${showBack ? `<button type="button" class="app-back" data-action="app-back" aria-label="Go back">${backIcon}</button>` : ""}<a href="#today" class="wordmark"><span class="brand-ghost">${ghost}</span><span>Ghost<span class="pink">Post</span><small>by planet.X <b>✕</b> <i>v0.4.0 · alpha</i></small></span></a><nav aria-label="Workspace">${navigation()}</nav><div class="account">${badge(linked ? "Buffer connected" : configured ? "Buffer not connected" : "Buffer setup needed", linked ? "good" : "")}<div class="profile-menu-wrap">${button(user ? escape(user.name?.split(" ")[0] || "Account") : "Sign in", user ? "profile-menu" : "signin", busy ? "disabled" : "", "subtle")}${profileMenuOpen && user ? profileMenu() : ""}</div>${themeToggle()}</div><a class="planetx-link" href="https://www.planet-x.co/apps" target="_blank" rel="noopener noreferrer" aria-label="planet.X App Lab — try more apps from planet.X"><span class="planetx-mark" aria-hidden="true">${planetXMark}</span><span class="planetx-word">planet<span class="pink">.X</span><small>App Lab</small></span></a></header>${!user ? `<div class="signin-banner"><span><strong>Your publishing flow starts here.</strong> Sign in for private drafts, destinations and Buffer activity.</span>${button("Sign in to GhostPost", "signin", busy ? "disabled" : "", "primary")}</div>` : ""}${message ? `<div class="alert" role="alert"><span>${escape(message)}</span>${button("Dismiss", "dismiss", "", "text-button")}</div>` : ""}${!navigator.onLine ? '<div class="alert">You’re offline. Keep this page open to preserve unsaved text. Saving and Buffer sync need a connection.</div>' : ""}<div class="workspace">${timeline()}<main id="main" tabindex="-1">${{ today: todayView, queue: queueView, composer: composerView, history: historyView, settings: settingsView, workshop: workshopView, buffer: bufferView, schedule: scheduleView }[view]()}</main>${insightsPanel()}</div>${dock()}${preparePanel()}${batchPanel()}${coachPanel()}${guideHintPanel()}`;  if (
     focusId &&
     [
       "search",
@@ -1341,6 +1430,8 @@ function render() {
     dialog.close();
     dialog.showModal();
   }
+  // Reconcile the back-button history layers with the layers actually open.
+  syncLayers();
 }
 async function save(
   kind: keyof Pick<Workspace, "drafts" | "destinations" | "tasks">,
@@ -1460,6 +1551,114 @@ function navigate(next: View) {
   location.hash = next;
   view = next;
   render();
+}
+// --- Back-button history layers (PWA) ---
+// Dialogs and the guide are overlays, not views, so they get a history
+// entry each while open. Reconciliation runs at the end of render(), after
+// the synchronous open/close dance has settled — that is what keeps the
+// bulk-prepare walk (close one dialog, open the next in the same task)
+// from racing the history step.
+function desiredLayers(): string[] {
+  const layers: string[] = [];
+  if (prepare) layers.push("prepare");
+  if (batchPost) layers.push("batch");
+  if (coachVisible) layers.push("guide");
+  return layers;
+}
+function historyApi() {
+  // window.history explicitly: the module's own `history` is the Buffer
+  // history records (Post[]), which shadows the global.
+  try {
+    return typeof window !== "undefined" &&
+      window.history &&
+      typeof window.history.pushState === "function" &&
+      typeof window.history.back === "function" &&
+      typeof window.history.replaceState === "function"
+      ? window.history
+      : null;
+  } catch {
+    return null;
+  }
+}
+function syncLayers() {
+  const api = historyApi();
+  const desired = desiredLayers();
+  if (!api) {
+    // No History API (tests, old browsers): keep the in-memory stack in
+    // step so the in-app back button still walks the layers.
+    layerStack = desired;
+    layerEntryCurrent = desired.length > 0;
+    return;
+  }
+  // Pop layers that are no longer open, top first, down to the common prefix.
+  let prefix = 0;
+  while (
+    prefix < layerStack.length &&
+    prefix < desired.length &&
+    layerStack[prefix] === desired[prefix]
+  )
+    prefix++;
+  while (layerStack.length > prefix) {
+    const name = layerStack[layerStack.length - 1];
+    layerStack.pop();
+    if (
+      api.state &&
+      (api.state as { gpLayer?: string }).gpLayer === name
+    ) {
+      // Our entry is still the current one: step back out of it. The
+      // popstate this queues is swallowed in turn (see the listener), so
+      // it does not close anything else. Count it — several closes can
+      // queue before their popstates arrive.
+      try {
+        api.back();
+        programmaticBacks += 1;
+      } catch {
+        /* The layer is closed; its entry is best-effort. */
+      }
+    }
+    layerEntryCurrent = false;
+  }
+  // Push entries for newly opened layers.
+  for (let i = layerStack.length; i < desired.length; i++) {
+    const name = desired[i];
+    try {
+      api.pushState({ gpLayer: name }, "");
+      layerEntryCurrent = true;
+    } catch {
+      /* The layer is open; its entry is best-effort. */
+    }
+    layerStack.push(name);
+  }
+}
+// Close one layer's state without touching history — used when the history
+// entry is already gone (a real back press). Returns false when the user
+// cancels a discard confirm; the caller must then restore the layer's
+// history entry.
+function closeLayerState(name: string): boolean {
+  if (name === "prepare") {
+    if (
+      !confirm(
+        "Close this task editor? Unsaved task changes will be discarded.",
+      )
+    )
+      return false;
+    prepare = null;
+    taskSourcePost = null;
+    maybeOpenPendingGuide();
+    return true;
+  }
+  if (name === "batch") {
+    if (batchDirty && !confirm("Discard your unsaved destination edits?"))
+      return false;
+    finishBatchDialog();
+    maybeOpenPendingGuide();
+    return true;
+  }
+  if (name === "guide") {
+    dismissCoach();
+    return true;
+  }
+  return true;
 }
 // Quiet clipboard write: true when the text reached the clipboard. The
 // write itself is invoked synchronously when this is called, so callers must
@@ -1830,7 +2029,86 @@ app.addEventListener("click", (event) => {
       /* Theme preference is optional. */
     }
     document.documentElement.dataset.theme = theme;
+    syncThemeColor();
     render();
+    return;
+  }
+  // In-app back button: one step back — top layer first, then the previous
+  // view, and home when there is no in-app history behind this view.
+  if (action === "app-back") {
+    if (profileMenuOpen) {
+      profileMenuOpen = false;
+      render();
+      return;
+    }
+    if (coachVisible) {
+      dismissCoach();
+      render();
+      return;
+    }
+    if (batchPost) {
+      if (batchDirty && !confirm("Discard your unsaved destination edits?"))
+        return;
+      finishBatchDialog();
+      maybeOpenPendingGuide();
+      render();
+      return;
+    }
+    if (prepare) {
+      if (
+        !confirm(
+          "Close this task editor? Unsaved task changes will be discarded.",
+        )
+      )
+        return;
+      prepare = null;
+      taskSourcePost = null;
+      maybeOpenPendingGuide();
+      render();
+      return;
+    }
+    if (view !== "today") {
+      // Walk the real hash history when there is in-app history behind
+      // this view; a deep link with no prior in-app step goes home
+      // instead of leaving the app.
+      const api = historyApi();
+      if (navSteps > 0 && api) {
+        try {
+          api.back();
+        } catch {
+          navigate("today");
+        }
+      } else {
+        navigate("today");
+      }
+      return;
+    }
+    return;
+  }
+  // Real install prompt, from the beforeinstallprompt event held in
+  // Settings. The prompt must fire inside this click (user activation);
+  // without a held event there is nothing real to trigger.
+  if (action === "install-app") {
+    const promptEvent = installPromptEvent;
+    if (!promptEvent) {
+      toast("Install from your browser menu — GhostPost is ready when you are.");
+      return;
+    }
+    installPromptEvent = null;
+    void (async () => {
+      try {
+        await promptEvent.prompt();
+        const choice = await promptEvent.userChoice;
+        toast(
+          choice.outcome === "accepted"
+            ? "GhostPost is installing — find it on your home screen."
+            : "Install dismissed. You can install anytime from Settings.",
+        );
+      } catch {
+        toast("Install could not start. Try your browser menu instead.");
+      }
+      render();
+    })();
     return;
   }
   if (action === "profile-menu") {
@@ -2995,16 +3273,81 @@ app.addEventListener("click", (event) => {
   });
 });
 window.addEventListener("hashchange", () => {
-  const next = location.hash.slice(1) as View;
+  // An empty hash is home: the boot path defaults a hash-less URL to
+  // "today", and the system/in-app back button lands the user on exactly
+  // that URL (the entry before the first in-app view has no hash). Without
+  // this the view stayed on the previous page with a stale back button
+  // after backing out of the first view — found by the PWA merge probe.
+  const next = (location.hash.slice(1) || "today") as View;
   if (
     ["today", "queue", "composer", "history", "settings", "workshop", "buffer", "schedule"].includes(next)
   ) {
     if (view !== next) {
       search = "";
       statusFilter = "";
+      navSteps += 1;
     }
     view = next;
+    // A view step pushes a new history entry above any open layer's entry,
+    // so the layer no longer owns the current entry.
+    if (layerStack.length) layerEntryCurrent = false;
   }
+  render();
+});
+// System back button: close the top layer first (its history entry is
+// already gone — this press consumed it), then let the hash handler walk
+// the views. At home with nothing open the press exits, as usual.
+window.addEventListener("popstate", (event) => {
+  if (programmaticBacks > 0) {
+    // A back-step our own programmatic close queued: the layer is already
+    // closed in state, so there is nothing to do — just swallow this one
+    // popstate. The entry we landed on becomes current, so re-derive
+    // whether the top layer (if one opened since) still owns it.
+    programmaticBacks -= 1;
+    const top = layerStack[layerStack.length - 1];
+    const landed = (event as PopStateEvent).state as
+      | { gpLayer?: string }
+      | null;
+    layerEntryCurrent = !!top && landed?.gpLayer === top;
+    return;
+  }
+  const top = layerStack[layerStack.length - 1];
+  if (!top) return;
+  const landed = (event as PopStateEvent).state as
+    | { gpLayer?: string }
+    | null;
+  if (landed?.gpLayer !== top && !layerEntryCurrent) {
+    // The layer's entry is buried under newer view entries — this back
+    // press was a plain view step, not a layer dismissal.
+    return;
+  }
+  layerStack.pop();
+  layerEntryCurrent = false;
+  if (!closeLayerState(top)) {
+    // The user cancelled the discard confirm: put the layer back and
+    // restore its history entry so back still closes it next time.
+    layerStack.push(top);
+    const api = historyApi();
+    try {
+      api?.pushState({ gpLayer: top }, "");
+      layerEntryCurrent = true;
+    } catch {
+      /* The layer is open; its entry is best-effort. */
+    }
+  }
+  render();
+});
+// PWA install prompt: hold the event so Settings can show a real Install
+// button. preventDefault() stops the browser's own mini-infobar — the app
+// offers install on the user's terms instead.
+window.addEventListener("beforeinstallprompt", (event: Event) => {
+  event.preventDefault();
+  installPromptEvent = event as BeforeInstallPromptEvent;
+  render();
+});
+window.addEventListener("appinstalled", () => {
+  installPromptEvent = null;
+  toast("GhostPost is installed — find it on your home screen.");
   render();
 });
 window.addEventListener("beforeunload", (event) => {
@@ -3064,6 +3407,42 @@ document.addEventListener("keydown", (event) => {
     void run(saveDraft);
   }
 });
+// Service worker — production only, HTTPS (or localhost) only. The dev
+// server's HMR and the worker's cache would fight, and an insecure origin
+// cannot register one at all. Registration failure is silent: offline-first
+// is optional, the app works without the worker.
+let swReloadArmed = false;
+function registerServiceWorker() {
+  try {
+    if (typeof navigator === "undefined" || !("serviceWorker" in navigator))
+      return;
+    if (process.env.NODE_ENV !== "production") return;
+    if (
+      location.protocol !== "https:" &&
+      location.hostname !== "localhost" &&
+      location.hostname !== "127.0.0.1"
+    )
+      return;
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    void navigator.serviceWorker
+      .register("/sw.js", { updateViaCache: "none" })
+      .then((registration) => {
+        // Reload once when an UPDATE takes control, so nobody sits on a
+        // stale shell. First install (no prior controller) does not reload.
+        navigator.serviceWorker.addEventListener("controllerchange", () => {
+          if (!hadController || swReloadArmed) return;
+          swReloadArmed = true;
+          location.reload();
+        });
+        void registration.update().catch(() => undefined);
+      })
+      .catch(() => {
+        /* Offline-first is optional. */
+      });
+  } catch {
+    /* Optional registration. */
+  }
+}
 async function init() {
   applyTheme();
   const query = new URLSearchParams(location.search);
@@ -3130,6 +3509,7 @@ async function init() {
   maybeShowGuideHint();
   render();
   startHeroWander();
+  registerServiceWorker();
   if (user && linked && !reconnect) await run(refreshBuffer);
 }
 function historyReplace() {
