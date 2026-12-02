@@ -107,6 +107,125 @@ let queueLoaded = false;
 let historyLoaded = false;
 let lastSync: number | null = null;
 let syncError = "";
+// Buffer sync resilience (round 7): the last good Buffer data is cached in
+// localStorage, so a failed sync never blanks the app. On boot the cache
+// renders first and the sync refreshes it in the background; a failed
+// refresh keeps the cached data with an honest stale notice and an
+// automatic retry after the backoff instead of hammering Buffer again.
+// The cache is per signed-in user; it is cleared on disconnect and when
+// the organization is switched (a different org's data must not be
+// restored as this org's). A failed sync never clears it.
+const BUFFER_CACHE_KEY = "ghostpost-buffer-cache-v1";
+const BUFFER_CACHE_MAX_POSTS = 120;
+const RATE_LIMIT_BACKOFF_MS = 65000; // Buffer says wait at least a minute
+const SYNC_AUTO_RETRIES = 2;
+let syncBackoffUntil = 0;
+let syncRetryTimer: ReturnType<typeof setTimeout> | undefined;
+let syncAutoRetriesLeft = SYNC_AUTO_RETRIES;
+const syncFlights = new Map<string, Promise<void>>();
+function bufferCacheKey() {
+  return BUFFER_CACHE_KEY + ":" + (user?.userId || "guest");
+}
+function saveBufferCache() {
+  try {
+    localStorage.setItem(
+      bufferCacheKey(),
+      JSON.stringify({
+        v: 1,
+        savedAt: Date.now(),
+        organizationId,
+        accountId,
+        channels,
+        queue: queue.slice(0, BUFFER_CACHE_MAX_POSTS),
+        history: history.slice(0, BUFFER_CACHE_MAX_POSTS),
+        queueCursor,
+        historyCursor,
+        lastSync,
+      }),
+    );
+  } catch {
+    /* Cache is best-effort: quota or private mode must never break sync. */
+  }
+}
+function restoreBufferCache(): boolean {
+  try {
+    const raw = localStorage.getItem(bufferCacheKey());
+    if (!raw) return false;
+    const data = JSON.parse(raw);
+    if (!data || data.v !== 1 || !Array.isArray(data.channels)) return false;
+    channels = data.channels || [];
+    queue = Array.isArray(data.queue) ? data.queue : [];
+    history = Array.isArray(data.history) ? data.history : [];
+    queueCursor = data.queueCursor || "";
+    historyCursor = data.historyCursor || "";
+    if (typeof data.lastSync === "number")
+      lastSync = lastSync === null ? data.lastSync : Math.max(lastSync, data.lastSync);
+    organizationId = data.organizationId || organizationId;
+    accountId = data.accountId || accountId;
+    queueLoaded = true;
+    historyLoaded = true;
+    return true;
+  } catch {
+    return false;
+  }
+}
+function clearBufferCache() {
+  try {
+    localStorage.removeItem(bufferCacheKey());
+  } catch {
+    /* Optional cache. */
+  }
+}
+function syncBackedOff() {
+  return Date.now() < syncBackoffUntil;
+}
+function scheduleSyncRetry(delayMs: number) {
+  if (syncRetryTimer) clearTimeout(syncRetryTimer);
+  syncRetryTimer = setTimeout(() => {
+    syncRetryTimer = undefined;
+    if (!linked) return;
+    if (busy) {
+      scheduleSyncRetry(10000);
+      return;
+    }
+    void run(refreshBuffer);
+  }, delayMs);
+  // A background retry must not hold the process open (tests) or a tab
+  // awake for no reason; in a browser this is a no-op guard.
+  try {
+    (syncRetryTimer as unknown as { unref?: () => void }).unref?.();
+  } catch {
+    /* No unref in this runtime. */
+  }
+}
+function armRateLimitBackoff() {
+  syncBackoffUntil = Date.now() + RATE_LIMIT_BACKOFF_MS;
+  if (syncAutoRetriesLeft > 0) {
+    syncAutoRetriesLeft -= 1;
+    scheduleSyncRetry(RATE_LIMIT_BACKOFF_MS);
+  }
+}
+// Refresh controls are disabled while a rate-limit backoff is running:
+// the app retries on its own, and a manual Refresh would only hit the
+// limit again.
+function refreshDisabled() {
+  return busy || !linked || syncBackedOff();
+}
+function refreshLabel(fallback: string) {
+  return syncBackedOff() ? "Sync paused" : busy ? "Refreshing…" : fallback;
+}
+// Stale notice: true when a sync has failed but good data is on screen.
+// The views show the cached data; this is the honest label for it.
+function syncStaleNotice() {
+  if (!syncError) return "";
+  if (!channels.length && !queue.length && !history.length) return "";
+  return (
+    "Showing posts from " +
+    (lastSync ? date(lastSync) : "an earlier sync") +
+    " — the last Buffer sync failed" +
+    (syncBackedOff() ? ", retrying automatically." : ".")
+  );
+}
 let message = "";
 let selectedDay = "";
 let scheduleMonth = "";
@@ -883,7 +1002,11 @@ function heroSpotStyle() {
   return `transform: translate(${spot.x}px, ${spot.y}px) rotate(${spot.r}deg)`;
 }
 function applyHeroSpot() {
-  const ghostEl = document.querySelector<HTMLElement>(".hero-ghost");
+  // The wander transform goes on the ghost BODY only — the tip sign stays
+  // in the stable .hero-ghost wrapper. (Round 7: the sign used to ride the
+  // transform, so the text slid and tilted with the ghost instead of
+  // staying put in one readable place.)
+  const ghostEl = document.querySelector<HTMLElement>(".hero-ghost-body");
   if (!ghostEl) return;
   const spot = heroSpots[heroSpotIndex];
   ghostEl.style.transform = `translate(${spot.x}px, ${spot.y}px) rotate(${spot.r}deg)`;
@@ -893,11 +1016,11 @@ function applyHeroSpot() {
 }
 function heroWanderTick() {
   heroWanderTimer = setTimeout(heroWanderTick, 5200);
-  if (!heroWanderEnabled() || !document.querySelector(".hero-ghost")) return;
+  if (!heroWanderEnabled() || !document.querySelector(".hero-ghost-body")) return;
   const sign = document.querySelector(".hero-sign");
   sign?.classList.add("hero-sign-faded");
   setTimeout(() => {
-    if (!heroWanderEnabled() || !document.querySelector(".hero-ghost")) return;
+    if (!heroWanderEnabled() || !document.querySelector(".hero-ghost-body")) return;
     let next = heroSpotIndex;
     while (next === heroSpotIndex)
       next = Math.floor(Math.random() * heroSpots.length);
@@ -907,7 +1030,9 @@ function heroWanderTick() {
     document
       .querySelector(".hero-sign")
       ?.classList.remove("hero-sign-faded");
-  }, 450);
+    // The fade is 0.45s; wait a beat past it so the tip swap happens
+    // while the sign is fully hidden — never two tips visible at once.
+  }, 500);
 }
 function startHeroWander() {
   if (heroWanderStarted || !heroWanderEnabled()) return;
@@ -923,8 +1048,8 @@ function todayView() {
   const drafts = active(ws.drafts).sort(
     (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0),
   );
-  return `<section class="hero panel"><div><span class="section-label">MISSION CONTROL · PLANET.X</span><h1>Your next post,<br><em>without the clutter.</em></h1><p>Connect Buffer, adapt your next post for manual destinations, and track the human last mile.</p><div class="actions">${button("Next Buffer post", "next-buffer", !linked || !queue.length ? "disabled" : "", "primary")}${button("Write a draft", "new", "", "subtle")}${linked ? button("View scheduled posts", "schedule", "", "subtle") : button(configured ? "Connect Buffer" : "Set up Buffer", configured ? "connect" : "settings", "", "subtle")}</div></div><div class="hero-ghost"${heroWanderEnabled() ? ` style="${heroSpotStyle()}"` : ""}><div class="hero-sign">${heroTips.map((tip, i) => `<span class="hero-tip${i === heroTipIndex ? " hero-tip-active" : ""}">${tip}</span>`).join("")}</div>${ghost}</div></section>
-  <section class="connection-strip panel" aria-label="Buffer connection"><div><strong>${linked ? (reconnect ? "Buffer needs reconnecting" : "Buffer connected") : configured ? "Connect your Buffer account" : "Buffer setup needs finishing"}</strong><p>${linked ? (lastSync ? "Updated " + escape(date(lastSync)) : "Refresh to load your channels and posts.") : configured ? "Bring your channels, scheduled posts, and history into GhostPost." : "The new deployment needs its Buffer app credentials. You can still work on your drafts."}</p></div>${button(linked ? (reconnect ? "Reconnect" : "Refresh") : configured ? "Connect Buffer" : "View setup", linked ? (reconnect ? "connect" : "sync") : configured ? "connect" : "settings", busy ? "disabled" : "", "subtle")}</section>
+  return `<section class="hero panel"><div><span class="section-label">MISSION CONTROL · PLANET.X</span><h1>Your next post,<br><em>without the clutter.</em></h1><p>Connect Buffer, adapt your next post for manual destinations, and track the human last mile.</p><div class="actions">${button("Next Buffer post", "next-buffer", !linked || !queue.length ? "disabled" : "", "primary")}${button("Write a draft", "new", "", "subtle")}${linked ? button("View scheduled posts", "schedule", "", "subtle") : button(configured ? "Connect Buffer" : "Set up Buffer", configured ? "connect" : "settings", "", "subtle")}</div></div><div class="hero-ghost"><div class="hero-sign">${heroTips.map((tip, i) => `<span class="hero-tip${i === heroTipIndex ? " hero-tip-active" : ""}">${tip}</span>`).join("")}</div><div class="hero-ghost-body"${heroWanderEnabled() ? ` style="${heroSpotStyle()}"` : ""}>${ghost}</div></div></section>
+  <section class="connection-strip panel" aria-label="Buffer connection"><div><strong>${linked ? (reconnect ? "Buffer needs reconnecting" : "Buffer connected") : configured ? "Connect your Buffer account" : "Buffer setup needs finishing"}</strong><p>${linked ? (syncStaleNotice() ? escape(syncStaleNotice()) : lastSync ? "Updated " + escape(date(lastSync)) : "Refresh to load your channels and posts.") : configured ? "Bring your channels, scheduled posts, and history into GhostPost." : "The new deployment needs its Buffer app credentials. You can still work on your drafts."}</p></div>${button(linked ? (reconnect ? "Reconnect" : refreshLabel("Refresh")) : configured ? "Connect Buffer" : "View setup", linked ? (reconnect ? "connect" : "sync") : configured ? "connect" : "settings", busy || (linked && !reconnect && syncBackedOff()) ? "disabled" : "", "subtle")}</section>
   <div class="home-grid"><section><div class="section-row"><h2>Recent drafts</h2>${button("All drafts", "drafts", "", "text-button")}</div>${
     drafts
       .slice(0, 3)
@@ -955,7 +1080,7 @@ function queueView() {
   const posts = filtered(queue);
   const groups = campaignGroups(posts);
   const selected = posts.filter((p) => queueSelected.has(p.id));
-  return `<div class="view-title"><div class="section-label">KNOW WHAT’S COMING</div><h1>Your queue<span class="pink">.</span></h1><p>Scheduled, in-flight, approval and draft records from Buffer. Posts sharing the exact publish minute across different channels appear together. Select a channel tab to switch versions.</p></div>${filters()}<div class="actions">${button(busy ? "Refreshing…" : "Refresh queue", "sync-queue", busy || !linked ? "disabled" : "", "subtle")}${posts.length ? button("Select all loaded", "bulk-select-all", "", "subtle") : ""}</div>${selected.length ? selectionBar(selected) : ""}${posts.length ? groups.map((g) => campaignCard(g, true)).join("") : noData("No queue records to show", queueLoaded ? "Nothing matches these filters in the loaded pages." : "Connect Buffer and refresh the queue to load available posts.")}${queueCursor ? button("Load more queue records", "more-queue", busy ? "disabled" : "", "subtle wide") : ""}`;
+  return `<div class="view-title"><div class="section-label">KNOW WHAT’S COMING</div><h1>Your queue<span class="pink">.</span></h1><p>Scheduled, in-flight, approval and draft records from Buffer. Posts sharing the exact publish minute across different channels appear together. Select a channel tab to switch versions.</p></div>${filters()}<div class="actions">${button(refreshLabel("Refresh queue"), "sync-queue", refreshDisabled() ? "disabled" : "", "subtle")}${posts.length ? button("Select all loaded", "bulk-select-all", "", "subtle") : ""}</div>${selected.length ? selectionBar(selected) : ""}${posts.length ? groups.map((g) => campaignCard(g, true)).join("") : noData("No queue records to show", queueLoaded ? "Nothing matches these filters in the loaded pages." : "Connect Buffer and refresh the queue to load available posts.")}${queueCursor ? button("Load more queue records", "more-queue", busy ? "disabled" : "", "subtle wide") : ""}`;
 }
 function field(
   label: string,
@@ -1150,7 +1275,7 @@ function bufferView() {
     ];
     for (const p of group) platformServices.set(p.id, services);
   }
-  return `<div class="view-title"><div class="section-label">EVERYTHING BUFFER HOLDS</div><h1>Buffer<span class="pink">.</span></h1><p>Browse by picture — every loaded Buffer post as its own card, showing where it was posted. Search or filter, then save it, schedule a reminder, or prepare it by hand.</p></div>${filters()}<div class="actions">${button(busy ? "Refreshing…" : "Refresh Buffer", "sync", busy || !linked ? "disabled" : "", "subtle")}${button("View grouped campaigns", "queue", "", "subtle")}${button("View schedule", "schedule", "", "subtle")}</div>${posts.length ? `<div class="buffer-grid">${posts.map((post) => bufferCard(post, platformServices.get(post.id) || [])).join("")}</div>` : noData("No Buffer posts loaded", linked ? "Nothing matches these filters in the loaded pages." : "Connect Buffer and refresh to load your posts.")}${queueCursor ? button("Load more queue records", "more-queue", busy ? "disabled" : "", "subtle wide") : ""}${historyCursor ? button("Load more history", "more-history", busy ? "disabled" : "", "subtle wide") : ""}`;
+  return `<div class="view-title"><div class="section-label">EVERYTHING BUFFER HOLDS</div><h1>Buffer<span class="pink">.</span></h1><p>Browse by picture — every loaded Buffer post as its own card, showing where it was posted. Search or filter, then save it, schedule a reminder, or prepare it by hand.</p></div>${filters()}<div class="actions">${button(refreshLabel("Refresh Buffer"), "sync", refreshDisabled() ? "disabled" : "", "subtle")}${button("View grouped campaigns", "queue", "", "subtle")}${button("View schedule", "schedule", "", "subtle")}</div>${posts.length ? `<div class="buffer-grid">${posts.map((post) => bufferCard(post, platformServices.get(post.id) || [])).join("")}</div>` : noData("No Buffer posts loaded", linked ? "Nothing matches these filters in the loaded pages." : "Connect Buffer and refresh to load your posts.")}${queueCursor ? button("Load more queue records", "more-queue", busy ? "disabled" : "", "subtle wide") : ""}${historyCursor ? button("Load more history", "more-history", busy ? "disabled" : "", "subtle wide") : ""}`;
 }
 // Schedule page: GhostPost reminders + Buffer's scheduled posts in one
 // place, over a month calendar, plus the coming-soon section for scheduling
@@ -1240,7 +1365,7 @@ function historyView() {
   const groups = campaignGroups(posts).sort(
     (a, b) => postTime(b[0]) - postTime(a[0]),
   );
-  return `<div class="view-title"><div class="section-label">A RECORD OF THE WORK</div><h1>Publishing history<span class="pink">.</span></h1><p>API-reported Buffer activity and your own manual completion records.</p></div>${filters()}<div class="actions">${button("Refresh history", "sync-history", busy || !linked ? "disabled" : "", "subtle")}</div>${posts.length ? groups.map((g) => campaignCard(g)).join("") : noData("No Buffer history loaded", historyLoaded ? "No records match your current filters." : "Refresh history to retrieve published and failed posts.")}${historyCursor ? button("Load more history", "more-history", busy ? "disabled" : "", "subtle wide") : ""}<div class="section-row"><h2>Manual posting log</h2><small>User-reported, never API-verified</small></div>${
+  return `<div class="view-title"><div class="section-label">A RECORD OF THE WORK</div><h1>Publishing history<span class="pink">.</span></h1><p>API-reported Buffer activity and your own manual completion records.</p></div>${filters()}<div class="actions">${button(refreshLabel("Refresh history"), "sync-history", refreshDisabled() ? "disabled" : "", "subtle")}</div>${posts.length ? groups.map((g) => campaignCard(g)).join("") : noData("No Buffer history loaded", historyLoaded ? "No records match your current filters." : "Refresh history to retrieve published and failed posts.")}${historyCursor ? button("Load more history", "more-history", busy ? "disabled" : "", "subtle wide") : ""}<div class="section-row"><h2>Manual posting log</h2><small>User-reported, never API-verified</small></div>${
     active(ws.tasks)
       .filter(
         (task) =>
@@ -1345,7 +1470,7 @@ function settingsView() {
     (kind) =>
       ws[kind].filter((item) => item.archived).map((item) => ({ kind, item })),
   );
-  return `<div class="view-title"><div class="section-label">YOUR WORKSPACE, YOUR RULES</div><h1>Settings<span class="cyan">.</span></h1></div><section class="panel" id="profile-panel"><div class="section-row"><h2>Profile</h2>${badge(user ? "Signed in" : "Signed out", user ? "good" : "")}</div>${user ? `<form id="profile-form"><div class="form-grid">${field("Display name", "name", user.name || "", 'required maxlength="100"')}${field("Email", "email", user.email || "", "readonly", "email")}</div><p class="hint">Your display name shows in the header. Email is set by your sign-in provider — manage it in your Google account.</p><div class="actions"><button class="primary" ${busy ? "disabled" : ""}>Save name</button><a class="button subtle" href="https://myaccount.google.com/profile" target="_blank" rel="noopener noreferrer">Manage in your Google account ↗</a></div></form>` : "<p>Sign in to see your profile.</p>"}</section>${installPanel()}<section class="panel"><div class="section-row"><h2>Buffer connection</h2>${badge(linked ? (reconnect ? "Reconnect needed" : "Linked") : "Not linked", linked && !reconnect ? "good" : "")}</div><p>${escape(user?.email || user?.name || "Sign in to use a private GhostPost workspace.")}</p><small>Connected: ${connectedAt ? escape(date(connectedAt)) : "Not connected"}</small>${accountId ? `<p class="hint">Buffer account: ${escape(accountId)}</p>` : ""}${readonlyNote}${!configured ? bufferSetup() : ""}<div class="actions">${configured ? button(linked ? "Reconnect Buffer" : "Connect Buffer", "connect", busy ? "disabled" : "", "primary") : button("Check setup again", "check-setup", busy ? "disabled" : "", "subtle")}${button("Refresh channels", "sync", busy || !linked ? "disabled" : "", "subtle")}${linked ? button("Disconnect", "disconnect", busy ? "disabled" : "", "danger-button") : ""}${user ? button("Sign out", "signout", "", "text-button") : ""}</div>${organizations.length > 1 ? `<label>Buffer organization<select id="org">${organizations.map((org) => `<option value="${escape(org.id)}" ${org.id === organizationId ? "selected" : ""}>${escape(org.name)}</option>`).join("")}</select></label>` : ""}<p class="hint">Last successful sync: ${lastSync ? escape(date(lastSync)) : "Not synced yet"}. ${escape(syncError)}</p></section><section class="panel"><h2>Channels</h2>${channels.length ? channels.map((ch) => `<div class="channel"><span class="avatar">${url(ch.avatar) ? `<img src="${escape(url(ch.avatar))}" alt="" referrerpolicy="no-referrer" loading="lazy">` : escape(ch.service.slice(0, 2).toUpperCase())}</span><div><strong>${escape(ch.name)}</strong><small>${escape(ch.service)} · ${escape(ch.timezone)}</small></div>${badge(ch.isDisconnected ? "Disconnected" : ch.isLocked ? "Locked" : ch.isQueuePaused ? "Queue paused" : "Connected", ch.isDisconnected || ch.isLocked ? "bad" : "good")}<small>${ch.canScheduleInBuffer ? "Scheduling allowed in Buffer" : "Scheduling unavailable"}</small></div>`).join("") : '<p class="quiet">No channels loaded. Refresh after connecting Buffer.</p>'}</section><section class="panel"><h2>Manual destinations</h2><p>Reddit, personal profiles, communities, or any HTTPS destination. GhostPost never logs in to these sites for you.</p>${active(
+  return `<div class="view-title"><div class="section-label">YOUR WORKSPACE, YOUR RULES</div><h1>Settings<span class="cyan">.</span></h1></div><section class="panel" id="profile-panel"><div class="section-row"><h2>Profile</h2>${badge(user ? "Signed in" : "Signed out", user ? "good" : "")}</div>${user ? `<form id="profile-form"><div class="form-grid">${field("Display name", "name", user.name || "", 'required maxlength="100"')}${field("Email", "email", user.email || "", "readonly", "email")}</div><p class="hint">Your display name shows in the header. Email is set by your sign-in provider — manage it in your Google account.</p><div class="actions"><button class="primary" ${busy ? "disabled" : ""}>Save name</button><a class="button subtle" href="https://myaccount.google.com/profile" target="_blank" rel="noopener noreferrer">Manage in your Google account ↗</a></div></form>` : "<p>Sign in to see your profile.</p>"}</section>${installPanel()}<section class="panel"><div class="section-row"><h2>Buffer connection</h2>${badge(linked ? (reconnect ? "Reconnect needed" : "Linked") : "Not linked", linked && !reconnect ? "good" : "")}</div><p>${escape(user?.email || user?.name || "Sign in to use a private GhostPost workspace.")}</p><small>Connected: ${connectedAt ? escape(date(connectedAt)) : "Not connected"}</small>${accountId ? `<p class="hint">Buffer account: ${escape(accountId)}</p>` : ""}${readonlyNote}${!configured ? bufferSetup() : ""}<div class="actions">${configured ? button(linked ? "Reconnect Buffer" : "Connect Buffer", "connect", busy ? "disabled" : "", "primary") : button("Check setup again", "check-setup", busy ? "disabled" : "", "subtle")}${button(refreshLabel("Refresh channels"), "sync", refreshDisabled() ? "disabled" : "", "subtle")}${linked ? button("Disconnect", "disconnect", busy ? "disabled" : "", "danger-button") : ""}${user ? button("Sign out", "signout", "", "text-button") : ""}</div>${organizations.length > 1 ? `<label>Buffer organization<select id="org">${organizations.map((org) => `<option value="${escape(org.id)}" ${org.id === organizationId ? "selected" : ""}>${escape(org.name)}</option>`).join("")}</select></label>` : ""}<p class="hint">Last successful sync: ${lastSync ? escape(date(lastSync)) : "Not synced yet"}. ${escape(syncError)}</p></section><section class="panel"><h2>Channels</h2>${channels.length ? channels.map((ch) => `<div class="channel"><span class="avatar">${url(ch.avatar) ? `<img src="${escape(url(ch.avatar))}" alt="" referrerpolicy="no-referrer" loading="lazy">` : escape(ch.service.slice(0, 2).toUpperCase())}</span><div><strong>${escape(ch.name)}</strong><small>${escape(ch.service)} · ${escape(ch.timezone)}</small></div>${badge(ch.isDisconnected ? "Disconnected" : ch.isLocked ? "Locked" : ch.isQueuePaused ? "Queue paused" : "Connected", ch.isDisconnected || ch.isLocked ? "bad" : "good")}<small>${ch.canScheduleInBuffer ? "Scheduling allowed in Buffer" : "Scheduling unavailable"}</small></div>`).join("") : '<p class="quiet">No channels loaded. Refresh after connecting Buffer.</p>'}</section><section class="panel"><h2>Manual destinations</h2><p>Reddit, personal profiles, communities, or any HTTPS destination. GhostPost never logs in to these sites for you.</p>${active(
     ws.destinations,
   )
     .map(
@@ -1394,7 +1519,7 @@ function insightsPanel() {
   return `<aside class="insights" aria-label="Mission intelligence"><span class="section-label">✦ LIVE INTELLIGENCE</span><h2>Signal check<span class="cyan">.</span></h2><div class="health"><span class="dot ${linked && !reconnect ? "healthy" : "danger"}"></span><strong>${linked && !reconnect ? "Buffer linked" : reconnect ? "Reconnect needed" : "Buffer offline"}</strong><small>${lastSync ? "Last sync " + escape(date(lastSync)) : "No verified sync yet"}</small></div><div class="metric-grid"><div><strong>${channels.length}</strong><span>Channels loaded</span></div><div><strong>${queue.length}</strong><span>Queue loaded</span></div><div><strong>${pending}</strong><span>Manual pending</span></div><div><strong>${completed}</strong><span>User-completed</span></div></div><div class="panel inset"><h3>Next signal</h3>${next ? `<p>${escape((next.text || "").slice(0, 125))}</p>${button("Prepare next ↗", "next-buffer", "", "primary")}` : `<p>${linked ? "Refresh your queue to find the next post." : "Connect Buffer to activate your publishing radar."}</p>`}</div><div class="footnote"><span class="dot"></span><p>Real Buffer data only. Manual completions are user-reported.</p></div></aside>`;
 }
 function dock() {
-  return `<div class="smart-dock" role="toolbar" aria-label="Quick actions">${dockButton(dockIcons.home, "Home", "today", 'aria-label="Go home"')}${dockButton(dockIcons.next, "Next post", "next-buffer", (!linked || !queue.length ? "disabled " : "") + 'aria-label="Prepare next Buffer post"', "dock-primary")}${dockButton(dockIcons.draft, "Draft", "new", 'aria-label="Write a draft"')}${dockButton(dockIcons.sync, "Sync", "sync", (!linked || busy ? "disabled " : "") + 'aria-label="Sync Buffer"')}${dockButton(dockIcons.guide, "Guide", "coach-open", 'aria-label="Open guide"')}</div>`;
+  return `<div class="smart-dock" role="toolbar" aria-label="Quick actions">${dockButton(dockIcons.home, "Home", "today", 'aria-label="Go home"')}${dockButton(dockIcons.next, "Next post", "next-buffer", (!linked || !queue.length ? "disabled " : "") + 'aria-label="Prepare next Buffer post"', "dock-primary")}${dockButton(dockIcons.draft, "Draft", "new", 'aria-label="Write a draft"')}${dockButton(dockIcons.sync, "Sync", "sync", (!linked || busy || syncBackedOff() ? "disabled " : "") + 'aria-label="Sync Buffer"')}${dockButton(dockIcons.guide, "Guide", "coach-open", 'aria-label="Open guide"')}${guideHintPanel()}</div>`;
 }
 function render() {
   if (booting) return;
@@ -1403,7 +1528,7 @@ function render() {
   const selection = focus?.selectionStart;
   const showBack =
     view !== "today" || profileMenuOpen || coachVisible || batchPost || prepare;
-  app.innerHTML = `<header class="topbar">${showBack ? `<button type="button" class="app-back" data-action="app-back" aria-label="Go back">${backIcon}</button>` : ""}<a href="#today" class="wordmark"><span class="brand-ghost">${ghost}</span><span>Ghost<span class="pink">Post</span><small>by planet.X <b>✕</b> <i>v0.4.0 · alpha</i></small></span></a><nav aria-label="Workspace">${navigation()}</nav><div class="account">${badge(linked ? "Buffer connected" : configured ? "Buffer not connected" : "Buffer setup needed", linked ? "good" : "")}<div class="profile-menu-wrap">${button(user ? escape(user.name?.split(" ")[0] || "Account") : "Sign in", user ? "profile-menu" : "signin", busy ? "disabled" : "", "subtle")}${profileMenuOpen && user ? profileMenu() : ""}</div>${themeToggle()}</div><a class="planetx-link" href="https://www.planet-x.co/apps" target="_blank" rel="noopener noreferrer" aria-label="planet.X App Lab — try more apps from planet.X"><span class="planetx-mark" aria-hidden="true">${planetXMark}</span><span class="planetx-word">planet<span class="pink">.X</span><small>App Lab</small></span></a></header>${!user ? `<div class="signin-banner"><span><strong>Your publishing flow starts here.</strong> Sign in for private drafts, destinations and Buffer activity.</span>${button("Sign in to GhostPost", "signin", busy ? "disabled" : "", "primary")}</div>` : ""}${message ? `<div class="alert" role="alert"><span>${escape(message)}</span>${button("Dismiss", "dismiss", "", "text-button")}</div>` : ""}${!navigator.onLine ? '<div class="alert">You’re offline. Keep this page open to preserve unsaved text. Saving and Buffer sync need a connection.</div>' : ""}<div class="workspace">${timeline()}<main id="main" tabindex="-1">${{ today: todayView, queue: queueView, composer: composerView, history: historyView, settings: settingsView, workshop: workshopView, buffer: bufferView, schedule: scheduleView }[view]()}</main>${insightsPanel()}</div>${dock()}${preparePanel()}${batchPanel()}${coachPanel()}${guideHintPanel()}`;  if (
+  app.innerHTML = `<header class="topbar">${showBack ? `<button type="button" class="app-back" data-action="app-back" aria-label="Go back">${backIcon}</button>` : ""}<a href="#today" class="wordmark"><span class="brand-ghost">${ghost}</span><span>Ghost<span class="pink">Post</span><small>by planet.X <b>✕</b> <i>v0.4.0 · alpha</i></small></span></a><nav aria-label="Workspace">${navigation()}</nav><div class="account">${badge(linked ? "Buffer connected" : configured ? "Buffer not connected" : "Buffer setup needed", linked ? "good" : "")}<div class="profile-menu-wrap">${button(user ? escape(user.name?.split(" ")[0] || "Account") : "Sign in", user ? "profile-menu" : "signin", busy ? "disabled" : "", "subtle")}${profileMenuOpen && user ? profileMenu() : ""}</div>${themeToggle()}</div><a class="planetx-link" href="https://www.planet-x.co/apps" target="_blank" rel="noopener noreferrer" aria-label="planet.X App Lab — try more apps from planet.X"><span class="planetx-mark" aria-hidden="true">${planetXMark}</span><span class="planetx-word">planet<span class="pink">.X</span><small>App Lab</small></span></a></header>${!user ? `<div class="signin-banner"><span><strong>Your publishing flow starts here.</strong> Sign in for private drafts, destinations and Buffer activity.</span>${button("Sign in to GhostPost", "signin", busy ? "disabled" : "", "primary")}</div>` : ""}${message ? `<div class="alert" role="alert"><span>${escape(message)}</span>${button("Dismiss", "dismiss", "", "text-button")}</div>` : ""}${!navigator.onLine ? '<div class="alert">You’re offline. Keep this page open to preserve unsaved text. Saving and Buffer sync need a connection.</div>' : ""}<div class="workspace">${timeline()}<main id="main" tabindex="-1">${{ today: todayView, queue: queueView, composer: composerView, history: historyView, settings: settingsView, workshop: workshopView, buffer: bufferView, schedule: scheduleView }[view]()}</main>${insightsPanel()}</div>${dock()}${preparePanel()}${batchPanel()}${coachPanel()}`;  if (
     focusId &&
     [
       "search",
@@ -1460,47 +1585,77 @@ async function loadConnection() {
 }
 async function sync(mode: "channels" | "queue" | "history", more = false) {
   if (!linked) throw new Error("Connect Buffer in Settings first.");
-  try {
-    const result = (
-      await api.post("/api/buffer/sync", {
-        mode,
-        organizationId,
-        after: more ? (mode === "queue" ? queueCursor : historyCursor) : "",
-      })
-    ).data;
-    organizations = result.organizations;
-    organizationId = result.organizationId || "";
-    accountId = result.accountId || "";
-    if (mode === "channels") channels = result.channels || [];
-    else {
-      const old = more ? (mode === "queue" ? queue : history) : [];
-      const records = [
-        ...new Map(
-          [...old, ...(result.posts || [])].map((post: Post) => [
-            post.id,
-            post,
-          ]),
-        ).values(),
-      ] as Post[];
-      const cursor = result.pageInfo?.hasNextPage
-        ? result.pageInfo.endCursor || ""
-        : "";
-      if (mode === "queue") {
-        queue = records;
-        queueCursor = cursor;
-        queueLoaded = true;
-      } else {
-        history = records;
-        historyCursor = cursor;
-        historyLoaded = true;
+  // One flight per mode: a second caller while a sync is running shares
+  // the in-flight request instead of hitting Buffer again. Pagination
+  // ("more") is its own flight — it fetches the next page, not a re-sync.
+  const flightKey = mode + ":" + (more ? "more" : "fresh");
+  const inFlight = syncFlights.get(flightKey);
+  if (inFlight) return inFlight;
+  // A manual Refresh always refreshes: no client-side fresh-window skip.
+  // (Round 7 first cut had a 20s skip — it broke legitimate refreshes,
+  // e.g. refreshing right after a new post landed in Buffer, and the
+  // existing tests expect a manual refresh to actually hit Buffer.)
+  // Rapid repeats are still safe: concurrent callers share this flight,
+  // the run() busy guard serialises clicks, and the server has its own
+  // 4s per-mode cooldown (handled as benign below).
+  const flight = (async () => {
+    try {
+      const result = (
+        await api.post("/api/buffer/sync", {
+          mode,
+          organizationId,
+          after: more ? (mode === "queue" ? queueCursor : historyCursor) : "",
+        })
+      ).data;
+      organizations = result.organizations;
+      organizationId = result.organizationId || "";
+      accountId = result.accountId || "";
+      if (mode === "channels") channels = result.channels || [];
+      else {
+        const old = more ? (mode === "queue" ? queue : history) : [];
+        const records = [
+          ...new Map(
+            [...old, ...(result.posts || [])].map((post: Post) => [
+              post.id,
+              post,
+            ]),
+          ).values(),
+        ] as Post[];
+        const cursor = result.pageInfo?.hasNextPage
+          ? result.pageInfo.endCursor || ""
+          : "";
+        if (mode === "queue") {
+          queue = records;
+          queueCursor = cursor;
+          queueLoaded = true;
+        } else {
+          history = records;
+          historyCursor = cursor;
+          historyLoaded = true;
+        }
       }
+      lastSync = result.syncedAt;
+      syncError = "";
+      syncBackoffUntil = 0;
+      saveBufferCache();
+      toast("Buffer " + mode + " synchronized.");
+    } catch (err) {
+      // The server's own 4s per-mode cooldown: a repeat sync this soon
+      // is refused, not a failure — the data on screen is current, so
+      // this neither sets syncError nor throws into the stale path.
+      if (/please wait a moment/i.test(errorMessage(err))) {
+        toast("Please wait a moment before retrying.");
+        return;
+      }
+      syncError = errorMessage(err);
+      throw err;
     }
-    lastSync = result.syncedAt;
-    syncError = "";
-    toast("Buffer " + mode + " synchronized.");
-  } catch (err) {
-    syncError = errorMessage(err);
-    throw err;
+  })();
+  syncFlights.set(flightKey, flight);
+  try {
+    await flight;
+  } finally {
+    syncFlights.delete(flightKey);
   }
 }
 async function refreshBuffer() {
@@ -1515,8 +1670,27 @@ async function refreshBuffer() {
   }
   if (failures.length) {
     syncError = failures.join(" ");
+    // A failed sync never wipes what is already on screen: the in-memory
+    // lists (and the localStorage cache) stay, and the failure surfaces
+    // as a stale notice instead of empty states. (Round 7: a rate-limit
+    // failure on a fresh load used to leave the app blank — zeros and
+    // "No Buffer posts loaded" — even though good data existed.)
+    const rateLimited = failures.some((f) => /rate limit/i.test(f));
+    if (rateLimited) armRateLimitBackoff();
+    const hasData =
+      channels.length > 0 || queue.length > 0 || history.length > 0;
+    if (hasData) {
+      throw new Error(
+        "Buffer sync failed" +
+          (rateLimited ? " (rate limit)" : "") +
+          " — showing your last synced posts from " +
+          (lastSync ? date(lastSync) : "an earlier sync") +
+          (rateLimited ? ". Retrying automatically." : ". Refresh again in a moment."),
+      );
+    }
     throw new Error("Buffer sync partly failed: " + failures.join(" "));
   }
+  syncAutoRetriesLeft = SYNC_AUTO_RETRIES;
 }
 async function verifyAccount() {
   const current = await auth.getUser();
@@ -1869,6 +2043,8 @@ app.addEventListener("change", (event) => {
       historyLoaded = false;
       selectedCampaignVersion.clear();
       mediaSelected.clear();
+      // The old org's cache must not be restored as this org's data.
+      clearBufferCache();
       await refreshBuffer();
     });
 });
@@ -3067,6 +3243,7 @@ app.addEventListener("click", (event) => {
       organizationId = "";
       queueLoaded = false;
       historyLoaded = false;
+      clearBufferCache();
       search = "";
       statusFilter = "";
       channelFilter = "";
@@ -3499,6 +3676,10 @@ async function init() {
     } catch (err) {
       syncError = errorMessage(err);
     }
+    // Last good Buffer data renders first; the background refresh below
+    // replaces it with fresh data when it succeeds. Without this, a
+    // rate-limited boot left the app blank.
+    if (linked) restoreBufferCache();
   }
   view = ["today", "queue", "composer", "history", "settings", "workshop", "buffer", "schedule"].includes(
     location.hash.slice(1),

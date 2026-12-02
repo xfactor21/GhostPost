@@ -166,7 +166,7 @@ async function until(check) {
   }
   assert.fail("DOM fixture did not settle");
 }
-const { applyTheme } = await import("../src/main.ts");
+const { applyTheme, maybeShowGuideHint } = await import("../src/main.ts");
 await until(
   () =>
     document.querySelectorAll(".campaign-card").length === 3 &&
@@ -1187,6 +1187,179 @@ test("Schedule page lists GhostPost reminders and Buffer scheduled posts over a 
   );
 });
 
+// Round 7 regression tests: the owner reported all three on desktop
+// (Dec 1, 22:44) — garbled hero tip text, the guide bubble detached from
+// the Guide button, and a Buffer rate limit blanking the app.
+test("hero tip sign is a stable block outside the wandering ghost body", async () => {
+  goTo("#today");
+  const ghost = document.querySelector(".hero-ghost");
+  assert.ok(ghost, "hero ghost wrapper");
+  const body = document.querySelector(".hero-ghost-body");
+  assert.ok(body, "wandering ghost body");
+  assert.ok(body.querySelector("svg"), "ghost svg lives in the body");
+  const sign = document.querySelector(".hero-sign");
+  assert.ok(sign, "hero sign");
+  assert.equal(
+    sign.parentElement,
+    ghost,
+    "sign is a child of the stable wrapper, not the moving body",
+  );
+  assert.equal(
+    body.querySelector(".hero-sign"),
+    null,
+    "sign does not ride the wander transform",
+  );
+  const tips = document.querySelectorAll(".hero-sign .hero-tip");
+  assert.equal(tips.length, 4);
+  assert.equal(
+    document.querySelectorAll(".hero-sign .hero-tip-active").length,
+    1,
+    "exactly one tip shows at a time",
+  );
+  assert.match(
+    tips[1].textContent,
+    /One post, every destination — adapt the caption for each room\./,
+    "tip reads as one sentence",
+  );
+  // The garbling was CSS: display:flex with no flex-wrap turned every
+  // text run into its own flex item in one non-wrapping row.
+  const tipRule = stylesCss.match(/\.hero-tip\s*\{[^}]*\}/)?.[0] || "";
+  assert.match(tipRule, /display:\s*block/, "tip is plain block flow");
+  assert.doesNotMatch(tipRule, /display:\s*flex/, "tip is not a flex row");
+  const wanderRule = stylesCss.match(
+    /@media \(min-width: 1181px\)\s*\{[\s\S]*?\.hero-ghost-body\s*\{[^}]*transition:[^}]*\}/,
+  );
+  assert.ok(wanderRule, "wander transition is on the ghost body");
+});
+test("guide hint bubble lives inside the dock, above the Guide button", async () => {
+  const stubStorage = globalThis.localStorage;
+  const stored = new Map();
+  globalThis.localStorage = {
+    getItem: (key) => (stored.has(key) ? stored.get(key) : null),
+    setItem: (key, value) => {
+      stored.set(key, value);
+    },
+    removeItem: (key) => {
+      stored.delete(key);
+    },
+  };
+  try {
+    maybeShowGuideHint();
+    goTo("#today");
+    const bubble = document.querySelector(".smart-dock .guide-bubble");
+    assert.ok(bubble, "bubble is a child of the dock");
+    assert.equal(
+      document.querySelector("#app > .guide-bubble"),
+      null,
+      "bubble is not a viewport-fixed sibling",
+    );
+    assert.ok(
+      bubble.querySelector('[data-action="coach-open"]'),
+      "bubble opens the guide",
+    );
+    assert.match(bubble.textContent, /Tap me for hints/);
+    const bubbleRule = stylesCss.match(/\.guide-bubble\s*\{[^}]*\}/)?.[0] || "";
+    assert.match(bubbleRule, /position:\s*absolute/, "bubble is dock-anchored");
+    assert.match(
+      bubbleRule,
+      /bottom:\s*calc\(100% \+ 12px\)/,
+      "bubble sits above the dock",
+    );
+    assert.doesNotMatch(bubbleRule, /position:\s*fixed/, "not viewport-fixed");
+    // Leave the app tidy for later tests: dismiss the hint again.
+    click(".guide-bubble-dismiss");
+    assert.equal(document.querySelector(".guide-bubble"), null);
+  } finally {
+    globalThis.localStorage = stubStorage;
+  }
+});
+test("a successful sync caches the last good Buffer data", async () => {
+  const stubStorage = globalThis.localStorage;
+  const stored = new Map();
+  globalThis.localStorage = {
+    getItem: (key) => (stored.has(key) ? stored.get(key) : null),
+    setItem: (key, value) => {
+      stored.set(key, value);
+    },
+    removeItem: (key) => {
+      stored.delete(key);
+    },
+  };
+  try {
+    goTo("#queue");
+    click('#main [data-action="sync-queue"]');
+    await until(
+      () =>
+        document.querySelector('#main [data-action="sync-queue"]')
+          ?.disabled !== true,
+    );
+    const raw = stored.get("ghostpost-buffer-cache-v1:dom-user");
+    assert.ok(raw, "cache written after a successful sync");
+    const cached = JSON.parse(raw);
+    assert.equal(cached.v, 1);
+    assert.equal(cached.channels.length, 3);
+    assert.ok(cached.queue.length > 0, "cached queue posts");
+    assert.ok(cached.history.length > 0, "cached history posts");
+    assert.equal(typeof cached.lastSync, "number");
+  } finally {
+    globalThis.localStorage = stubStorage;
+  }
+});
+test("a failed Buffer sync keeps the last good data and goes stale, not blank", async () => {
+  // This test runs last before the logout test: the rate-limit backoff
+  // it arms (65s) disables the refresh buttons until it expires.
+  try {
+    goTo("#buffer");
+    const cardsBefore = document.querySelectorAll(".buffer-card").length;
+    assert.ok(cardsBefore > 0, "cards loaded before the failed sync");
+    // A second click while a sync is running does not start another
+    // sync: the run() busy guard turns it away.
+    goTo("#queue");
+    const queueCalls = () =>
+      state.calls.filter(
+        (c) => c.path === "/api/buffer/sync" && c.body?.mode === "queue",
+      ).length;
+    const before = queueCalls();
+    click('#main [data-action="sync-queue"]');
+    click('#main [data-action="sync-queue"]');
+    await until(
+      () =>
+        document.querySelector('#main [data-action="sync-queue"]')
+          ?.disabled !== true && queueCalls() === before + 1,
+    );
+    assert.equal(queueCalls(), before + 1, "one flight, not two");
+    // Now fail every mode with Buffer's rate limit.
+    state.failSync = true;
+    goTo("#buffer");
+    click('#main [data-action="sync"]');
+    await until(() =>
+      document
+        .querySelector(".alert")
+        ?.textContent.includes("last synced posts"),
+    );
+    assert.equal(
+      document.querySelectorAll(".buffer-card").length,
+      cardsBefore,
+      "last good cards stay on screen after the failed sync",
+    );
+    assert.equal(
+      document.querySelector(".empty"),
+      null,
+      "no 'No Buffer posts loaded' empty state for loaded data",
+    );
+    assert.match(
+      document.querySelector(".alert").textContent,
+      /Buffer sync failed \(rate limit\) — showing your last synced posts from/,
+      "stale notice, not a blank failure",
+    );
+    const refresh = document.querySelector('#main [data-action="sync"]');
+    assert.equal(refresh.disabled, true, "refresh disabled during backoff");
+    assert.equal(refresh.textContent, "Sync paused");
+  } finally {
+    state.failSync = false;
+  }
+});
+
 test("Connect action posts to the correct route then navigates to the validated Buffer URL; logout clears private UI", async () => {
   if (document.querySelector("#manual-dialog"))
     click('#manual-dialog [data-action="close-prepare"]');
@@ -1419,3 +1592,9 @@ test("theme toggle also moves the theme-color meta", async () => {
   );
   assert.equal(meta.getAttribute("content"), "#100b18");
 });
+
+import { readFileSync } from "node:fs";
+const stylesCss = readFileSync(
+  new URL("../src/styles.css", import.meta.url),
+  "utf8",
+);

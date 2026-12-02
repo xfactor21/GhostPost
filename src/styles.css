@@ -738,11 +738,21 @@ em {
   transform: rotate(7deg);
   filter: drop-shadow(0 0 30px var(--pink-a36));
 }
+/* The ghost body is the only part that wanders (see heroWander in
+   main.ts): it glides between spots on a 1.2s transition while the tip
+   sign above it stays put. Round 7: the sign used to be inside the
+   wandering element, so the text slid and tilted with the ghost. */
+.hero-ghost-body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
 /* Hero tip sign: hidden below the desktop breakpoint (the ghost column is
    too narrow there); the ghost still bobs on tablets, and stays a static
    watermark on phones. On desktop the ghost wanders (see heroWander in
    main.ts): the sign fades out while he glides to a new spot, then fades
-   back in with the next tip. Tips are bigger than before, with keywords
+   back in with the next tip. The sign itself never moves — only the ghost
+   body below it does. Tips are bigger than before, with keywords
    highlighted. */
 .hero-sign {
   display: none;
@@ -776,9 +786,12 @@ em {
 .hero-tip {
   position: absolute;
   inset: 0;
-  display: flex;
-  align-items: center;
-  gap: 4px;
+  /* Plain block flow: the tip is one paragraph of text with inline
+     <strong> keywords and one link. Round 7: this used to lay out as a
+     flex row with no wrapping, which turned every text run into its own
+     flex item in a single row — the sentence shattered into scattered,
+     overlapping fragments (the owner's desktop video). */
+  display: block;
   padding: 10px 13px;
   font-size: 13px;
   line-height: 1.55;
@@ -808,9 +821,10 @@ em {
   .hero-sign {
     display: block;
   }
-  /* The ghost wanders via JS (heroWander): the container glides between
-     spots on a 1.2s transition; the sign fades out and back in per tip. */
-  .hero-ghost {
+  /* The ghost body wanders via JS (heroWander): it glides between spots
+     on a 1.2s transition; the sign fades out and back in per tip. The sign
+     is outside .hero-ghost-body, so it never moves with the ghost. */
+  .hero-ghost-body {
     transition: transform 1.2s cubic-bezier(0.45, 0.05, 0.35, 1);
     will-change: transform;
   }
@@ -1857,12 +1871,15 @@ details[open] > summary {
 }
 /* One-time guide hint bubble: a small pill above the dock's Guide button,
    shown once on initial load only. Tapping it opens the guide; the ✕
-   dismisses it for good. It never reappears on its own. */
+   dismisses it for good. It never reappears on its own. It lives INSIDE
+   the dock and is anchored to the Guide button (the dock's last button):
+   round 7 — it used to be fixed to the viewport's bottom-right corner,
+   which on a wide desktop sat far away from the Guide button. */
 .guide-bubble {
-  position: fixed;
+  position: absolute;
   z-index: 40;
-  right: 16px;
-  bottom: 96px;
+  right: 6px;
+  bottom: calc(100% + 12px);
   display: flex;
   align-items: center;
   gap: 4px;
@@ -1879,7 +1896,10 @@ details[open] > summary {
 .guide-bubble::after {
   content: "";
   position: absolute;
-  right: 28px;
+  /* Tail sits above the Guide button's centre: the button is the dock's
+     last, so its centre is one padding (6px) plus half a button width in
+     from the dock's right edge. Measured in Playwright (round 7). */
+  right: 36px;
   bottom: -6px;
   width: 10px;
   height: 10px;

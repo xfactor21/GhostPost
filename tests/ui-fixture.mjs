@@ -37,6 +37,7 @@ export const posts = [0, 1, 2].flatMap((c) =>
 );
 export const state = {
   reverse: false,
+  failSync: false,
   signedIn: true,
   calls: [],
   workspace: {
@@ -99,7 +100,13 @@ export const api = {
             "https://auth.buffer.com/auth?client_id=synthetic&state=synthetic",
         },
       };
-    if (path === "/api/buffer/sync")
+    if (path === "/api/buffer/sync") {
+      // Round 7: failSync simulates Buffer's rate limit so the app must
+      // keep showing its last good data instead of going blank.
+      if (state.failSync)
+        throw new Error(
+          "Buffer rate limit reached. Wait at least a minute before refreshing.",
+        );
       return {
         data: {
           accountId: "fixture-account",
@@ -116,6 +123,7 @@ export const api = {
           pageInfo: { hasNextPage: false },
         },
       };
+    }
     if (path === "/api/buffer/post")
       return {
         data: {
